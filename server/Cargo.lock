@@ -1071,7 +1071,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "sqlx",
  "tokio",
  "tracing",
@@ -1147,7 +1147,7 @@ dependencies = [
  "curve25519-dalek",
  "ed25519",
  "serde",
- "sha2 0.11.1",
+ "sha2",
  "signature",
  "subtle",
  "zeroize",
@@ -2387,7 +2387,7 @@ dependencies = [
  "prost-codec",
  "rand 0.10.4",
  "regex",
- "sha2 0.11.1",
+ "sha2",
  "tracing",
  "web-time",
 ]
@@ -2425,7 +2425,7 @@ dependencies = [
  "multihash",
  "prost",
  "rand 0.10.4",
- "sha2 0.11.1",
+ "sha2",
  "thiserror 2.0.20",
  "tracing",
  "zeroize",
@@ -2450,7 +2450,7 @@ dependencies = [
  "prost",
  "prost-codec",
  "rand 0.10.4",
- "sha2 0.11.1",
+ "sha2",
  "smallvec",
  "thiserror 2.0.20",
  "tracing",
@@ -4233,7 +4233,7 @@ version = "8.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
- "sha2 0.11.1",
+ "sha2",
  "walkdir",
 ]
 
@@ -4606,17 +4606,6 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
@@ -4713,7 +4702,7 @@ dependencies = [
  "getrandom 0.4.3",
  "ring",
  "rustc_version",
- "sha2 0.11.1",
+ "sha2",
  "subtle",
 ]
 
@@ -4786,7 +4775,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "smallvec",
  "thiserror 2.0.20",
  "tokio",
@@ -4825,7 +4814,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "sqlx-core",
  "sqlx-mysql",
  "sqlx-postgres",
@@ -4857,7 +4846,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sha1 0.11.0",
- "sha2 0.11.1",
+ "sha2",
  "sqlx-core",
  "thiserror 2.0.20",
  "tracing",
@@ -4891,7 +4880,7 @@ dependencies = [
  "rand 0.10.4",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -6247,7 +6236,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "sqlx-sqlite"
-version = "0.9.0"
