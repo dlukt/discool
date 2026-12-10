@@ -2,6 +2,9 @@ services:
   discool:
     image: ghcr.io/dlukt/discool:latest
     build: .
+    # Keep default relative storage paths in the writable home directory.
+    working_dir: /home/discool
+    command: ['/app/discool-server']
     ports:
       - '3000:3000'
     depends_on:
@@ -15,18 +18,19 @@ services:
       DISCOOL_SERVER__HOST: 0.0.0.0
       DISCOOL_SERVER__PORT: 3000
 
-    # Optional: mount a persistent config file (file precedence: /etc/discool/config.toml first)
-    # volumes:
-    #   - ./config.toml:/etc/discool/config.toml:ro
+    volumes:
+      - discool-data:/home/discool
+      # Optional: mount a persistent config file (file precedence: /etc/discool/config.toml first)
+      # - ./config.toml:/etc/discool/config.toml:ro
 
   postgres:
-    image: postgres:18-trixie
+    image: postgres:19-trixie
     environment:
       POSTGRES_USER: discool
       POSTGRES_PASSWORD: discool
       POSTGRES_DB: discool
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U discool -d discool']
       interval: 5s
@@ -34,5 +38,6 @@ services:
       retries: 10
 
 volumes:
+  discool-data:
   pgdata:
 

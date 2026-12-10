@@ -55,8 +55,8 @@ FROM debian:trixie-slim AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-# ca-certificates provides the root CAs that rustls-native-certs reads at runtime; pg_dump (v18,
-# matching the postgres:18 server) is required for backup support. No libssl needed: the binary is
+# ca-certificates provides the root CAs that rustls-native-certs reads at runtime; pg_dump (v19,
+# matching the Compose PostgreSQL server) is required for backup support. No libssl needed: the binary is
 # rustls-only (no openssl-sys), and openssl-probe (via rustls-native-certs) only locates the cert bundle.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -68,7 +68,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && echo "deb [signed-by=/etc/apt/keyrings/postgresql.gpg] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
     > /etc/apt/sources.list.d/postgresql-pgdg.list \
   && apt-get update \
-  && apt-get install -y --no-install-recommends postgresql-client-18 \
+  && apt-get install -y --no-install-recommends postgresql-client-19 \
   && apt-get purge -y --auto-remove curl gnupg \
   && rm -rf /var/lib/apt/lists/*
 
