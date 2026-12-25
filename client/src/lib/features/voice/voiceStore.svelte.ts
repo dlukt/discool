@@ -579,8 +579,9 @@ function handleVoiceOffer(payload: VoiceOfferWire): void {
     handleJoinFailure(context)
     return
   }
-  const sdp = payload.sdp?.trim()
-  if (!sdp) {
+  // Passed on untrimmed: Chromium rejects an SDP whose last line lacks its CRLF.
+  const sdp = payload.sdp
+  if (!sdp?.trim()) {
     handleJoinFailure(context)
     return
   }

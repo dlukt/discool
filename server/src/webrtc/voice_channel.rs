@@ -459,8 +459,9 @@ async fn create_offer(peer_connection: &dyn PeerConnection) -> Result<String, St
         .create_offer(None)
         .await
         .map_err(|error| format!("failed to create voice offer: {error}"))?;
-    let sdp = offer.sdp.trim().to_string();
-    if sdp.is_empty() {
+    // Not trimmed: Chromium rejects an SDP whose last line lacks its CRLF.
+    let sdp = offer.sdp.clone();
+    if sdp.trim().is_empty() {
         return Err("voice offer SDP is empty".to_string());
     }
     peer_connection
@@ -664,6 +665,10 @@ mod tests {
             .await
             .expect("voice signaling should start");
         assert_eq!(start.offer.sdp_type, "offer");
+        assert!(
+            start.offer.sdp.ends_with("\r\n"),
+            "Chromium needs the last SDP line to be terminated"
+        );
         assert_eq!(start.connection_state.state, "connecting");
         timeout(Duration::from_secs(1), start.candidates.recv())
             .await
