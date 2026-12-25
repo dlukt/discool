@@ -324,7 +324,22 @@ pub async fn load_guild_icon(
     user_id: &str,
     guild_slug: &str,
 ) -> Result<(Vec<u8>, String), AppError> {
-    let record = load_owned_guild(pool, user_id, guild_slug).await?;
+    let record = guild::find_guild_by_slug(pool, guild_slug)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !permissions::can_view_guild(pool, &record, user_id).await? {
+        return Err(AppError::Forbidden(
+            "Only guild members can view the guild icon".to_string(),
+        ));
+    }
+    read_guild_icon(avatar_config, record).await
+}
+
+/// Reads the icon without checking who asks for it.
+pub async fn read_guild_icon(
+    avatar_config: &AvatarConfig,
+    record: Guild,
+) -> Result<(Vec<u8>, String), AppError> {
     let storage_key = record.icon_storage_key.ok_or(AppError::NotFound)?;
     if !storage_key_is_safe(&storage_key) {
         return Err(AppError::Internal(

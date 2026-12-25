@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     AppError,
+    config::AvatarConfig,
     db::DbPool,
     models::{
         guild::{self, Guild},
@@ -11,6 +12,7 @@ use crate::{
         guild_invite::{self, GuildInviteWithCreator},
     },
     permissions,
+    services::guild_service,
 };
 
 const MAX_INVITE_CODE_ATTEMPTS: usize = 50;
@@ -149,16 +151,32 @@ pub async fn resolve_invite_metadata(
         .ok_or_else(|| AppError::ValidationError(INVALID_INVITE_MESSAGE.to_string()))?;
 
     Ok(InviteMetadataResponse {
+        // Whoever follows an invite cannot load the guild's own icon URL yet.
+        guild_icon_url: invite
+            .guild_icon_storage_key
+            .map(|_| format!("/api/v1/invites/{}/icon", invite.code)),
         code: invite.code,
-        guild_slug: invite.guild_slug.clone(),
+        guild_slug: invite.guild_slug,
         guild_name: invite.guild_name,
-        guild_icon_url: icon_url_for_guild(
-            &invite.guild_slug,
-            invite.guild_icon_storage_key.as_deref(),
-        ),
         default_channel_slug: invite.guild_default_channel_slug,
         welcome_screen: default_welcome_screen(),
     })
+}
+
+/// Loads the icon of the guild an active invite leads to. The invite code is all
+/// it takes, like for the rest of the invite's metadata.
+pub async fn load_invite_icon(
+    pool: &DbPool,
+    avatar_config: &AvatarConfig,
+    code: &str,
+) -> Result<(Vec<u8>, String), AppError> {
+    let invite = guild_invite::find_active_invite_with_guild_by_code(pool, code)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let guild = guild::find_guild_by_slug(pool, &invite.guild_slug)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    guild_service::read_guild_icon(avatar_config, guild).await
 }
 
 pub async fn join_guild_by_invite(
@@ -172,10 +190,9 @@ pub async fn join_guild_by_invite(
         return Ok(JoinGuildByInviteResponse {
             guild_slug: joined.guild_slug.clone(),
             guild_name: joined.guild_name,
-            guild_icon_url: icon_url_for_guild(
-                &joined.guild_slug,
-                joined.icon_storage_key.as_deref(),
-            ),
+            guild_icon_url: joined
+                .icon_storage_key
+                .map(|_| format!("/api/v1/guilds/{}/icon", joined.guild_slug)),
             default_channel_slug: joined.default_channel_slug,
             already_member: joined.already_member,
             welcome_screen: default_welcome_screen(),
@@ -205,10 +222,6 @@ fn to_invite_response(record: GuildInviteWithCreator) -> GuildInviteResponse {
         revoked: record.revoked != 0,
         invite_url: format!("/invite/{}", record.code),
     }
-}
-
-fn icon_url_for_guild(guild_slug: &str, icon_storage_key: Option<&str>) -> Option<String> {
-    icon_storage_key.map(|_| format!("/api/v1/guilds/{guild_slug}/icon"))
 }
 
 fn default_welcome_screen() -> InviteWelcomeScreenResponse {

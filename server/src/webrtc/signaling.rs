@@ -31,6 +31,7 @@ pub struct VoiceParticipantPayload {
     pub username: String,
     pub display_name: Option<String>,
     pub avatar_color: Option<String>,
+    pub avatar_url: Option<String>,
     pub is_muted: bool,
     pub is_deafened: bool,
     pub is_speaking: bool,

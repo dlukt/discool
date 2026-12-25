@@ -8,10 +8,22 @@ use crate::{
     AppError,
     config::AvatarConfig,
     db::DbPool,
-    models::user::{User, UserResponse},
+    models::{
+        guild_member,
+        user::{self, User, UserResponse},
+    },
+    services::dm_service,
 };
 
 const MAX_DISPLAY_NAME_CHARS: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct AvatarImage {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    /// The `v` of this image's `avatar_url`.
+    pub version: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct UpdateProfileInput {
@@ -229,11 +241,28 @@ pub async fn save_avatar(
     get_profile(pool, user_id).await
 }
 
+/// Loads the avatar of `user_id` for someone who shares a guild or a DM with them.
+/// Anyone else gets the same answer as for a user who does not exist.
+pub async fn load_avatar_for_viewer(
+    pool: &DbPool,
+    avatar_config: &AvatarConfig,
+    viewer_user_id: &str,
+    user_id: &str,
+) -> Result<AvatarImage, AppError> {
+    let can_view = viewer_user_id == user_id
+        || guild_member::users_share_guild(pool, viewer_user_id, user_id).await?
+        || dm_service::users_share_dm(pool, viewer_user_id, user_id).await?;
+    if !can_view {
+        return Err(AppError::NotFound);
+    }
+    load_avatar(pool, avatar_config, user_id).await
+}
+
 pub async fn load_avatar(
     pool: &DbPool,
     avatar_config: &AvatarConfig,
     user_id: &str,
-) -> Result<(Vec<u8>, String), AppError> {
+) -> Result<AvatarImage, AppError> {
     let user = fetch_user_by_id(pool, user_id).await?;
     let Some(storage_key) = user.avatar_storage_key else {
         return Err(AppError::NotFound);
@@ -254,7 +283,11 @@ pub async fn load_avatar(
         }
     })?;
 
-    Ok((bytes, mime))
+    Ok(AvatarImage {
+        bytes,
+        mime,
+        version: user.avatar_updated_at.as_deref().map(user::avatar_version),
+    })
 }
 
 async fn fetch_user_by_id(pool: &DbPool, user_id: &str) -> Result<User, AppError> {

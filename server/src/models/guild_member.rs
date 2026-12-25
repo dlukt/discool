@@ -1,4 +1,4 @@
-use crate::{AppError, db::DbPool};
+use crate::{AppError, db::DbPool, models::user};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct GuildMemberProfile {
@@ -6,7 +6,14 @@ pub struct GuildMemberProfile {
     pub username: String,
     pub display_name: Option<String>,
     pub avatar_color: Option<String>,
+    pub avatar_updated_at: Option<String>,
     pub joined_at: String,
+}
+
+impl GuildMemberProfile {
+    pub fn avatar_url(&self) -> Option<String> {
+        user::avatar_url(&self.user_id, self.avatar_updated_at.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -15,6 +22,25 @@ pub struct UserProfile {
     pub username: String,
     pub display_name: Option<String>,
     pub avatar_color: Option<String>,
+    pub avatar_updated_at: Option<String>,
+}
+
+impl UserProfile {
+    pub fn avatar_url(&self) -> Option<String> {
+        user::avatar_url(&self.user_id, self.avatar_updated_at.as_deref())
+    }
+}
+
+impl From<GuildMemberProfile> for UserProfile {
+    fn from(member: GuildMemberProfile) -> Self {
+        Self {
+            user_id: member.user_id,
+            username: member.username,
+            display_name: member.display_name,
+            avatar_color: member.avatar_color,
+            avatar_updated_at: member.avatar_updated_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -103,6 +129,7 @@ pub async fn list_guild_member_profiles(
                         u.username AS username,
                         u.display_name AS display_name,
                         u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at,
                         gm.joined_at AS joined_at
                  FROM guild_members gm
                  JOIN users u
@@ -120,6 +147,7 @@ pub async fn list_guild_member_profiles(
                         u.username AS username,
                         u.display_name AS display_name,
                         u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at,
                         gm.joined_at AS joined_at
                  FROM guild_members gm
                  JOIN users u
@@ -182,6 +210,7 @@ pub async fn find_guild_member_profile(
                         u.username AS username,
                         u.display_name AS display_name,
                         u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at,
                         gm.joined_at AS joined_at
                  FROM guild_members gm
                  JOIN users u
@@ -201,6 +230,7 @@ pub async fn find_guild_member_profile(
                         u.username AS username,
                         u.display_name AS display_name,
                         u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at,
                         gm.joined_at AS joined_at
                  FROM guild_members gm
                  JOIN users u
@@ -230,7 +260,8 @@ pub async fn find_user_profile_by_id(
                 "SELECT u.id AS user_id,
                         u.username AS username,
                         u.display_name AS display_name,
-                        u.avatar_color AS avatar_color
+                        u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at
                  FROM users u
                  WHERE u.id = $1
                  LIMIT 1",
@@ -244,7 +275,8 @@ pub async fn find_user_profile_by_id(
                 "SELECT u.id AS user_id,
                         u.username AS username,
                         u.display_name AS display_name,
-                        u.avatar_color AS avatar_color
+                        u.avatar_color AS avatar_color,
+                        u.avatar_updated_at AS avatar_updated_at
                  FROM users u
                  WHERE u.id = ?1
                  LIMIT 1",

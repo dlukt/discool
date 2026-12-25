@@ -1,14 +1,14 @@
 use axum::{
     Json,
-    body::Body,
     extract::rejection::JsonRejection,
     extract::{Multipart, Path, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::json;
 
+use super::{REVALIDATE_IMAGE, image_response};
 use crate::{
     AppError, AppState,
     middleware::auth::AuthenticatedUser,
@@ -144,18 +144,7 @@ pub async fn get_guild_icon(
     )
     .await?;
 
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        mime.parse()
-            .map_err(|_| AppError::Internal("Invalid guild icon MIME type".to_string()))?,
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, max-age=0, must-revalidate"),
-    );
-    Ok(response)
+    image_response(bytes, &mime, REVALIDATE_IMAGE)
 }
 
 #[cfg(test)]

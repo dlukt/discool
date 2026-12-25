@@ -44,6 +44,8 @@ pub struct DmParticipantResponse {
     pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +69,8 @@ pub struct DmMessageResponse {
     pub author_display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_avatar_url: Option<String>,
     pub author_role_color: String,
     pub content: String,
     pub is_system: bool,
@@ -240,6 +244,7 @@ pub async fn list_dm_messages(
             author_username: author_profile.username.clone(),
             author_display_name: profile_display_name(&author_profile),
             author_avatar_color: author_profile.avatar_color.clone(),
+            author_avatar_url: author_profile.avatar_url(),
             author_role_color: DEFAULT_ROLE_COLOR.to_string(),
             content: message.content,
             is_system: message.is_system != 0,
@@ -307,6 +312,7 @@ pub async fn create_dm_message(
         author_user_id: author_profile.user_id.clone(),
         author_username: author_profile.username.clone(),
         author_display_name: profile_display_name(&author_profile),
+        author_avatar_url: author_profile.avatar_url(),
         author_avatar_color: author_profile.avatar_color,
         author_role_color: DEFAULT_ROLE_COLOR.to_string(),
         content,
@@ -320,6 +326,17 @@ pub async fn create_dm_message(
         message: response,
         participant_user_ids: vec![channel.user_low_id, channel.user_high_id],
     })
+}
+
+pub async fn users_share_dm(
+    pool: &DbPool,
+    left_user_id: &str,
+    right_user_id: &str,
+) -> Result<bool, AppError> {
+    let (user_low_id, user_high_id) = canonical_pair(left_user_id, right_user_id);
+    let channel =
+        dm_channel::find_dm_channel_by_participant_pair(pool, &user_low_id, &user_high_id).await?;
+    Ok(channel.is_some())
 }
 
 pub async fn assert_dm_participant(
@@ -342,11 +359,13 @@ pub async fn assert_dm_participant(
 
 fn to_dm_participant_response(profile: guild_member::UserProfile) -> DmParticipantResponse {
     let display_name = profile_display_name(&profile);
+    let avatar_url = profile.avatar_url();
     DmParticipantResponse {
         user_id: profile.user_id,
         username: profile.username.clone(),
         display_name,
         avatar_color: profile.avatar_color,
+        avatar_url,
     }
 }
 
