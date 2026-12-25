@@ -264,9 +264,14 @@ export const channelState = $state({
     channelState.error = null
     try {
       const deleted = await deleteChannelApi(guildSlug, channelSlug)
-      channelState.channels = channelState.channels.filter(
-        (channel) => channel.slug !== deleted.deletedSlug,
-      )
+      // The fallback is the guild's default channel from now on. The server picks
+      // it by its own order, which can differ from the one here.
+      channelState.channels = channelState.channels
+        .filter((channel) => channel.slug !== deleted.deletedSlug)
+        .map((channel) => ({
+          ...channel,
+          isDefault: channel.slug === deleted.fallbackChannelSlug,
+        }))
       delete channelState.permissionOverridesByChannel[
         channelPermissionOverrideCacheKey(guildSlug, channelSlug)
       ]
