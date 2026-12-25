@@ -4,12 +4,30 @@ use std::{
     sync::Arc,
 };
 
-use dashmap::DashMap;
-use tokio::sync::{RwLock, mpsc};
-use webrtc::peer_connection::{
-    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
-    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionIceEvent,
-    RTCSessionDescription, Registry, register_default_interceptors,
+use rtc::{
+    peer_connection::configuration::media_engine::MIME_TYPE_OPUS,
+    rtp::packet::Packet,
+    rtp_transceiver::rtp_sender::{
+        RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+        RtpCodecKind,
+    },
+};
+use tokio::{
+    sync::{Mutex, RwLock, broadcast, mpsc},
+    task::JoinHandle,
+};
+use webrtc::{
+    media_stream::{
+        MediaStreamTrack,
+        track_local::{TrackLocal, static_rtp::TrackLocalStaticRTP},
+        track_remote::{TrackRemote, TrackRemoteEvent},
+    },
+    peer_connection::{
+        MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+        RTCBundlePolicy, RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceServer,
+        RTCPeerConnectionIceEvent, RTCSessionDescription, Registry, register_default_interceptors,
+    },
+    rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit, RtpTransceiver},
 };
 
 use crate::config::VoiceConfig;
@@ -19,7 +37,8 @@ use super::{
     turn::ice_servers_from_config,
 };
 
-#[derive(Clone)]
+const OPUS_PAYLOAD_TYPE: u8 = 111;
+
 struct VoiceSession {
     peer_connection: Arc<dyn PeerConnection>,
     user_id: String,
@@ -28,6 +47,10 @@ struct VoiceSession {
     is_muted: bool,
     is_deafened: bool,
     is_speaking: bool,
+    microphone: broadcast::Sender<Packet>,
+    outgoing: BTreeMap<String, ForwardedTrack>,
+    offers: mpsc::UnboundedSender<VoiceOfferPayload>,
+    awaiting_answer: bool,
 }
 
 // Hand-written because `dyn PeerConnection` has no `Debug` impl.
@@ -44,11 +67,24 @@ impl fmt::Debug for VoiceSession {
     }
 }
 
-/// Hands the server's ICE candidates to signaling as webrtc gathers them.
+struct ForwardedTrack {
+    source: broadcast::WeakSender<Packet>,
+    transceiver: Arc<dyn RtpTransceiver>,
+    relay: JoinHandle<()>,
+}
+
+impl Drop for ForwardedTrack {
+    fn drop(&mut self) {
+        self.relay.abort();
+    }
+}
+
+/// Hands ICE candidates to signaling and microphone packets to the listeners.
 struct VoiceEventHandler {
     guild_slug: String,
     channel_slug: String,
     candidates: mpsc::UnboundedSender<VoiceIceCandidatePayload>,
+    microphone: broadcast::Sender<Packet>,
 }
 
 #[async_trait::async_trait]
@@ -67,9 +103,25 @@ impl PeerConnectionEventHandler for VoiceEventHandler {
             channel_slug: self.channel_slug.clone(),
             candidate,
             // webrtc reports an empty mid, which matches no media section. The
-            // index is enough: a voice offer has exactly one.
+            // index is enough: every media section is bundled onto the first.
             sdp_mid: None,
             sdp_mline_index: Some(0),
+        });
+    }
+
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let microphone = self.microphone.clone();
+        tokio::spawn(async move {
+            while let Some(event) = track.poll().await {
+                if let TrackRemoteEvent::OnRtpPacket(mut packet) = event {
+                    // Extension IDs are negotiated independently for each peer.
+                    packet.header.extension = false;
+                    packet.header.extension_profile = 0;
+                    packet.header.extensions.clear();
+                    packet.header.extensions_padding = 0;
+                    let _ = microphone.send(packet);
+                }
+            }
         });
     }
 }
@@ -81,6 +133,7 @@ pub struct SignalingStart {
     /// The server's ICE candidates in the order they are gathered. The client
     /// must get the offer first. Ends when the session closes.
     pub candidates: mpsc::UnboundedReceiver<VoiceIceCandidatePayload>,
+    pub offers: mpsc::UnboundedReceiver<VoiceOfferPayload>,
     pub connection_state: VoiceConnectionStatePayload,
 }
 
@@ -120,10 +173,13 @@ pub struct VoiceConnectionTarget {
 
 pub type DisconnectedVoiceSessions = BTreeMap<(String, VoiceSignalingContext), Vec<String>>;
 
+type VoiceSessions = BTreeMap<String, VoiceSession>;
+
 #[derive(Debug)]
 pub struct VoiceRuntime {
     config: VoiceConfig,
-    sessions: DashMap<String, VoiceSession>,
+    // Serialize roster changes and offers. RTP forwarding does not take this lock.
+    sessions: Mutex<VoiceSessions>,
     // A revocation must see any session whose join already passed authorization.
     pub(crate) session_access: RwLock<()>,
 }
@@ -132,7 +188,7 @@ impl VoiceRuntime {
     pub fn new(config: VoiceConfig) -> Self {
         Self {
             config,
-            sessions: DashMap::new(),
+            sessions: Mutex::default(),
             session_access: RwLock::new(()),
         }
     }
@@ -149,64 +205,69 @@ impl VoiceRuntime {
         guild_id: &str,
         channel_id: &str,
     ) -> Result<SignalingStart, String> {
-        self.close_sessions_for_connection_guild(connection_id, guild_id)
-            .await;
+        let mut sessions = self.sessions.lock().await;
         let key = session_key(connection_id, guild_slug, channel_slug);
+        let prefix = format!("{connection_id}:");
         // A newly created guild or channel can reuse an active session's slugs.
-        self.close_session_by_key(&key, connection_id).await;
+        let replaced = sessions
+            .iter()
+            .filter(|(id, session)| {
+                **id == key || (id.starts_with(&prefix) && session.channel.guild_id == guild_id)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in replaced {
+            close_session(&mut sessions, &id).await;
+        }
         let (candidate_tx, candidates) = mpsc::unbounded_channel();
+        let (offer_tx, offers) = mpsc::unbounded_channel();
+        // Keep slow listeners from holding up the microphone or other peers.
+        let (microphone, _) = broadcast::channel(32);
         let peer_connection = create_peer_connection(
             ice_servers_from_config(&self.config),
             VoiceEventHandler {
                 guild_slug: guild_slug.to_string(),
                 channel_slug: channel_slug.to_string(),
                 candidates: candidate_tx,
+                microphone: microphone.clone(),
             },
         )
         .await?;
-        let offer_sdp = match create_offer(peer_connection.as_ref()).await {
-            Ok(offer_sdp) => offer_sdp,
+        let mut session = VoiceSession {
+            peer_connection,
+            user_id: user_id.to_string(),
+            channel: VoiceChannelRef {
+                guild_id: guild_id.to_string(),
+                channel_id: channel_id.to_string(),
+            },
+            signaling: VoiceSignalingContext {
+                guild_slug: guild_slug.to_string(),
+                channel_slug: channel_slug.to_string(),
+            },
+            is_muted: false,
+            is_deafened: false,
+            is_speaking: false,
+            microphone,
+            outgoing: BTreeMap::new(),
+            offers: offer_tx,
+            awaiting_answer: false,
+        };
+        let offer = match session.start_offer(&sessions).await {
+            Ok(offer) => offer,
             Err(error) => {
-                // Dropping a peer connection leaves its driver task and sockets
-                // running; only `close` stops them.
-                if let Err(close_error) = peer_connection.close().await {
-                    tracing::debug!(
-                        %connection_id,
-                        error = %close_error,
-                        "Failed to close voice peer connection"
-                    );
-                }
+                session.close().await;
                 return Err(error);
             }
         };
 
-        self.sessions.insert(
-            key,
-            VoiceSession {
-                peer_connection,
-                user_id: user_id.to_string(),
-                channel: VoiceChannelRef {
-                    guild_id: guild_id.to_string(),
-                    channel_id: channel_id.to_string(),
-                },
-                signaling: VoiceSignalingContext {
-                    guild_slug: guild_slug.to_string(),
-                    channel_slug: channel_slug.to_string(),
-                },
-                is_muted: false,
-                is_deafened: false,
-                is_speaking: false,
-            },
-        );
+        let channel = session.channel.clone();
+        sessions.insert(key, session);
+        update_channel_offers(&mut sessions, &channel).await;
 
         Ok(SignalingStart {
-            offer: VoiceOfferPayload {
-                guild_slug: guild_slug.to_string(),
-                channel_slug: channel_slug.to_string(),
-                sdp: offer_sdp,
-                sdp_type: "offer",
-            },
+            offer,
             candidates,
+            offers,
             connection_state: VoiceConnectionStatePayload {
                 guild_slug: guild_slug.to_string(),
                 channel_slug: channel_slug.to_string(),
@@ -226,20 +287,26 @@ impl VoiceRuntime {
             return Err("voice answer SDP cannot be empty".to_string());
         }
         let key = session_key(connection_id, guild_slug, channel_slug);
-        let peer_connection = self
-            .sessions
-            .get(&key)
-            .map(|session| Arc::clone(&session.peer_connection))
+        let mut sessions = self.sessions.lock().await;
+        let session = sessions
+            .get_mut(&key)
             .ok_or_else(|| "Voice session not found. Rejoin the voice channel.".to_string())?;
+        if !session.awaiting_answer {
+            return Err("No voice offer is awaiting an answer".to_string());
+        }
         if !accepts_audio(sdp) {
             return Err("voice answer SDP must accept the offered audio section".to_string());
         }
         let answer = RTCSessionDescription::answer(sdp.trim().to_string())
             .map_err(|error| format!("invalid voice answer SDP: {error}"))?;
-        peer_connection
+        session
+            .peer_connection
             .set_remote_description(answer)
             .await
             .map_err(|error| format!("failed to apply voice answer SDP: {error}"))?;
+        session.awaiting_answer = false;
+        let channel = session.channel.clone();
+        update_channel_offers(&mut sessions, &channel).await;
         Ok(VoiceConnectionStatePayload {
             guild_slug: guild_slug.to_string(),
             channel_slug: channel_slug.to_string(),
@@ -263,6 +330,8 @@ impl VoiceRuntime {
         let key = session_key(connection_id, guild_slug, channel_slug);
         let peer_connection = self
             .sessions
+            .lock()
+            .await
             .get(&key)
             .map(|session| Arc::clone(&session.peer_connection))
             .ok_or_else(|| "Voice session not found. Rejoin the voice channel.".to_string())?;
@@ -286,10 +355,10 @@ impl VoiceRuntime {
         channel_slug: &str,
     ) -> Option<VoiceChannelRef> {
         let key = session_key(connection_id, guild_slug, channel_slug);
-        self.close_session_by_key(&key, connection_id).await
+        close_session(&mut *self.sessions.lock().await, &key).await
     }
 
-    pub fn update_participant_state(
+    pub async fn update_participant_state(
         &self,
         connection_id: &str,
         user_id: &str,
@@ -298,8 +367,8 @@ impl VoiceRuntime {
         next_state: VoiceParticipantStateUpdate,
     ) -> Result<VoiceChannelRef, String> {
         let key = session_key(connection_id, guild_slug, channel_slug);
-        let mut session = self
-            .sessions
+        let mut sessions = self.sessions.lock().await;
+        let session = sessions
             .get_mut(&key)
             .ok_or_else(|| "Voice session not found. Rejoin the voice channel.".to_string())?;
         if session.user_id != user_id {
@@ -311,10 +380,9 @@ impl VoiceRuntime {
         Ok(session.channel.clone())
     }
 
-    pub fn participants_for_channel(&self, channel_id: &str) -> Vec<VoiceParticipantState> {
+    pub async fn participants_for_channel(&self, channel_id: &str) -> Vec<VoiceParticipantState> {
         let mut by_user: BTreeMap<String, VoiceParticipantState> = BTreeMap::new();
-        for session in self.sessions.iter() {
-            let value = session.value();
+        for value in self.sessions.lock().await.values() {
             if value.channel.channel_id != channel_id {
                 continue;
             }
@@ -335,12 +403,14 @@ impl VoiceRuntime {
         by_user.into_values().collect()
     }
 
-    pub fn connections_for_channel(&self, channel_id: &str) -> Vec<VoiceConnectionTarget> {
+    pub async fn connections_for_channel(&self, channel_id: &str) -> Vec<VoiceConnectionTarget> {
         self.sessions
+            .lock()
+            .await
             .iter()
-            .filter(|session| session.channel.channel_id == channel_id)
-            .filter_map(|session| {
-                let connection_id = connection_id_from_session_key(session.key())?;
+            .filter(|(_, session)| session.channel.channel_id == channel_id)
+            .filter_map(|(key, session)| {
+                let connection_id = connection_id_from_session_key(key)?;
                 Some(VoiceConnectionTarget {
                     connection_id: connection_id.to_string(),
                     user_id: session.user_id.clone(),
@@ -350,19 +420,21 @@ impl VoiceRuntime {
             .collect()
     }
 
-    pub fn active_channel_ids_in_guild(&self, guild_id: &str) -> BTreeSet<String> {
+    pub async fn active_channel_ids_in_guild(&self, guild_id: &str) -> BTreeSet<String> {
         self.sessions
-            .iter()
+            .lock()
+            .await
+            .values()
             .filter(|session| session.channel.guild_id == guild_id)
             .map(|session| session.channel.channel_id.clone())
             .collect()
     }
 
-    pub fn channels_for_connection(&self, connection_id: &str) -> Vec<VoiceChannelRef> {
+    pub async fn channels_for_connection(&self, connection_id: &str) -> Vec<VoiceChannelRef> {
         let prefix = format!("{connection_id}:");
         let mut channels = BTreeSet::new();
-        for session in self.sessions.iter() {
-            if !session.key().starts_with(&prefix) {
+        for (key, session) in self.sessions.lock().await.iter() {
+            if !key.starts_with(&prefix) {
                 continue;
             }
             channels.insert(session.channel.clone());
@@ -419,17 +491,16 @@ impl VoiceRuntime {
         guild_id: &str,
         matches: impl Fn(&VoiceSession) -> bool,
     ) -> DisconnectedVoiceSessions {
-        let sessions = self
-            .sessions
+        let mut sessions = self.sessions.lock().await;
+        let matching = sessions
             .iter()
-            .filter_map(|entry| {
-                let value = entry.value();
+            .filter_map(|(key, value)| {
                 if value.channel.guild_id != guild_id || !matches(value) {
                     return None;
                 }
-                let connection_id = connection_id_from_session_key(entry.key())?.to_string();
+                let connection_id = connection_id_from_session_key(key)?.to_string();
                 Some((
-                    entry.key().clone(),
+                    key.clone(),
                     connection_id,
                     value.channel.channel_id.clone(),
                     value.signaling.clone(),
@@ -438,17 +509,19 @@ impl VoiceRuntime {
             .collect::<Vec<_>>();
 
         let mut disconnected_connections = BTreeMap::<_, Vec<_>>::new();
-        for (key, connection_id, channel_id, signaling) in sessions {
-            if self
-                .close_session_by_key(&key, &connection_id)
-                .await
-                .is_some()
-            {
+        let mut channels = BTreeSet::new();
+        for (key, connection_id, channel_id, signaling) in matching {
+            if let Some(session) = sessions.remove(&key) {
+                channels.insert(session.channel.clone());
+                session.close().await;
                 disconnected_connections
                     .entry((channel_id, signaling))
                     .or_default()
                     .push(connection_id);
             }
+        }
+        for channel in channels {
+            update_channel_offers(&mut sessions, &channel).await;
         }
 
         for connections in disconnected_connections.values_mut() {
@@ -459,19 +532,14 @@ impl VoiceRuntime {
 
     pub async fn clear_connection(&self, connection_id: &str) {
         let prefix = format!("{connection_id}:");
-        let keys = self
-            .sessions
-            .iter()
-            .filter_map(|entry| {
-                if entry.key().starts_with(&prefix) {
-                    Some(entry.key().clone())
-                } else {
-                    None
-                }
-            })
+        let mut sessions = self.sessions.lock().await;
+        let keys = sessions
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
             .collect::<Vec<_>>();
         for key in keys {
-            self.close_session_by_key(&key, connection_id).await;
+            close_session(&mut sessions, &key).await;
         }
     }
 
@@ -486,36 +554,200 @@ impl VoiceRuntime {
     pub fn retry_max_attempts(&self) -> u32 {
         self.config.retry_max_attempts
     }
+}
 
-    async fn close_sessions_for_connection_guild(&self, connection_id: &str, guild_id: &str) {
-        let prefix = format!("{connection_id}:");
-        let keys = self
-            .sessions
+async fn close_session(sessions: &mut VoiceSessions, key: &str) -> Option<VoiceChannelRef> {
+    let session = sessions.remove(key)?;
+    let channel = session.channel.clone();
+    session.close().await;
+    update_channel_offers(sessions, &channel).await;
+    Some(channel)
+}
+
+type ChannelMicrophones = BTreeMap<String, broadcast::Sender<Packet>>;
+
+fn channel_microphones(sessions: &VoiceSessions, channel: &VoiceChannelRef) -> ChannelMicrophones {
+    let mut microphones = BTreeMap::new();
+    for session in sessions
+        .values()
+        .filter(|session| &session.channel == channel)
+    {
+        // A user connected in several tabs still has one track per listener.
+        microphones
+            .entry(session.user_id.clone())
+            .or_insert_with(|| session.microphone.clone());
+    }
+    microphones
+}
+
+async fn update_channel_offers(sessions: &mut VoiceSessions, channel: &VoiceChannelRef) {
+    let microphones = channel_microphones(sessions, channel);
+    for session in sessions
+        .values_mut()
+        .filter(|session| &session.channel == channel)
+    {
+        // Changes while an offer is outstanding are picked up after its answer.
+        if session.awaiting_answer {
+            continue;
+        }
+        let result = async {
+            if session.sync_tracks(&microphones).await? {
+                let offer = session.create_offer().await?;
+                let _ = session.offers.send(offer);
+            }
+            Ok::<_, String>(())
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(user_id = %session.user_id, %error, "Failed to update voice tracks");
+        }
+    }
+}
+
+impl VoiceSession {
+    async fn start_offer(&mut self, sessions: &VoiceSessions) -> Result<VoiceOfferPayload, String> {
+        self.peer_connection
+            .add_transceiver_from_kind(RtpCodecKind::Audio, None)
+            .await
+            .map_err(|error| format!("failed to configure microphone transceiver: {error}"))?;
+        self.sync_tracks(&channel_microphones(sessions, &self.channel))
+            .await?;
+        self.create_offer().await
+    }
+
+    async fn create_offer(&mut self) -> Result<VoiceOfferPayload, String> {
+        let offer = self
+            .peer_connection
+            .create_offer(None)
+            .await
+            .map_err(|error| format!("failed to create voice offer: {error}"))?;
+        // Chromium requires the final CRLF.
+        let sdp = offer.sdp.clone();
+        self.peer_connection
+            .set_local_description(offer)
+            .await
+            .map_err(|error| format!("failed to set voice local description: {error}"))?;
+        self.awaiting_answer = true;
+        Ok(VoiceOfferPayload {
+            guild_slug: self.signaling.guild_slug.clone(),
+            channel_slug: self.signaling.channel_slug.clone(),
+            sdp,
+            sdp_type: "offer",
+        })
+    }
+
+    async fn sync_tracks(&mut self, microphones: &ChannelMicrophones) -> Result<bool, String> {
+        let departing = self
+            .outgoing
             .iter()
-            .filter_map(|entry| {
-                if entry.channel.guild_id == guild_id && entry.key().starts_with(&prefix) {
-                    Some(entry.key().clone())
-                } else {
-                    None
-                }
+            .filter(|(user_id, track)| {
+                !microphones.get(*user_id).is_some_and(|microphone| {
+                    track
+                        .source
+                        .upgrade()
+                        .is_some_and(|source| source.same_channel(microphone))
+                })
             })
+            .map(|(user_id, _)| user_id.clone())
             .collect::<Vec<_>>();
-        for key in keys {
-            self.close_session_by_key(&key, connection_id).await;
+        let mut changed = !departing.is_empty();
+        for user_id in departing {
+            let track = &self.outgoing[&user_id];
+            track
+                .transceiver
+                .stop()
+                .await
+                .map_err(|error| format!("failed to stop voice track: {error}"))?;
+            self.outgoing.remove(&user_id);
         }
+        for (user_id, source) in microphones {
+            if user_id == &self.user_id || self.outgoing.contains_key(user_id) {
+                continue;
+            }
+            let ssrc = rand::random();
+            let track = opus_track(user_id, ssrc);
+            let transceiver = self
+                .peer_connection
+                .add_transceiver_from_track(
+                    track.clone(),
+                    Some(RTCRtpTransceiverInit {
+                        direction: RTCRtpTransceiverDirection::Sendonly,
+                        streams: vec![user_id.clone()],
+                        send_encodings: Vec::new(),
+                    }),
+                )
+                .await
+                .map_err(|error| format!("failed to add voice track: {error}"))?;
+            let relay = tokio::spawn(relay_audio(source.subscribe(), track, ssrc));
+            self.outgoing.insert(
+                user_id.clone(),
+                ForwardedTrack {
+                    source: source.downgrade(),
+                    transceiver,
+                    relay,
+                },
+            );
+            changed = true;
+        }
+        Ok(changed)
     }
 
-    async fn close_session_by_key(
-        &self,
-        key: &str,
-        connection_id: &str,
-    ) -> Option<VoiceChannelRef> {
-        let (_, session) = self.sessions.remove(key)?;
-        if let Err(error) = session.peer_connection.close().await {
-            tracing::debug!(%connection_id, %error, "Failed to close voice peer connection");
+    async fn close(mut self) {
+        drop(self.offers);
+        self.outgoing.clear();
+        // Only close stops the peer's driver task and sockets.
+        if let Err(error) = self.peer_connection.close().await {
+            tracing::debug!(user_id = %self.user_id, %error, "Failed to close voice peer connection");
         }
-        Some(session.channel)
     }
+}
+
+async fn relay_audio(
+    mut packets: broadcast::Receiver<Packet>,
+    track: Arc<TrackLocalStaticRTP>,
+    ssrc: u32,
+) {
+    loop {
+        match packets.recv().await {
+            Ok(mut packet) => {
+                packet.header.ssrc = ssrc;
+                packet.header.payload_type = OPUS_PAYLOAD_TYPE;
+                if let Err(error) = track.write_rtp(packet).await {
+                    tracing::debug!(%error, "Voice audio relay ended");
+                    break;
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn opus_codec() -> RTCRtpCodec {
+    RTCRtpCodec {
+        mime_type: MIME_TYPE_OPUS.into(),
+        clock_rate: 48_000,
+        channels: 2,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1".into(),
+        ..Default::default()
+    }
+}
+
+fn opus_track(user_id: &str, ssrc: u32) -> Arc<TrackLocalStaticRTP> {
+    Arc::new(TrackLocalStaticRTP::new(MediaStreamTrack::new(
+        user_id.to_string(),
+        format!("voice-{ssrc}"),
+        user_id.to_string(),
+        RtpCodecKind::Audio,
+        vec![RTCRtpEncodingParameters {
+            rtp_coding_parameters: RTCRtpCodingParameters {
+                ssrc: Some(ssrc),
+                ..Default::default()
+            },
+            codec: opus_codec(),
+            ..Default::default()
+        }],
+    )))
 }
 
 async fn create_peer_connection(
@@ -523,15 +755,23 @@ async fn create_peer_connection(
     handler: VoiceEventHandler,
 ) -> Result<Arc<dyn PeerConnection>, String> {
     let mut media_engine = MediaEngine::default();
+    // Both legs of the relay use Opus so forwarding needs no transcoding.
     media_engine
-        .register_default_codecs()
-        .map_err(|error| format!("failed to register voice codecs: {error}"))?;
+        .register_codec(
+            RTCRtpCodecParameters {
+                rtp_codec: opus_codec(),
+                payload_type: OPUS_PAYLOAD_TYPE,
+            },
+            RtpCodecKind::Audio,
+        )
+        .map_err(|error| format!("failed to register Opus: {error}"))?;
     let interceptor_registry = register_default_interceptors(Registry::new(), &mut media_engine)
         .map_err(|error| format!("failed to register voice interceptors: {error}"))?;
     let peer_connection = PeerConnectionBuilder::new()
         .with_configuration(
             RTCConfigurationBuilder::new()
                 .with_ice_servers(ice_servers)
+                .with_bundle_policy(RTCBundlePolicy::MaxBundle)
                 .build(),
         )
         .with_media_engine(media_engine)
@@ -547,31 +787,6 @@ async fn create_peer_connection(
         .await
         .map_err(|error| format!("failed to create voice peer connection: {error}"))?;
     Ok(Arc::new(peer_connection))
-}
-
-/// Creates the audio offer and starts ICE gathering, which reports to the
-/// peer connection's event handler. Returns the offer's SDP.
-async fn create_offer(peer_connection: &dyn PeerConnection) -> Result<String, String> {
-    // `RtpCodecKind` comes from `rtc`, which webrtc depends on privately and
-    // does not re-export, so it is built from its W3C kind string instead.
-    peer_connection
-        .add_transceiver_from_kind("audio".into(), None)
-        .await
-        .map_err(|error| format!("failed to configure server audio transceiver: {error}"))?;
-    let offer = peer_connection
-        .create_offer(None)
-        .await
-        .map_err(|error| format!("failed to create voice offer: {error}"))?;
-    // Not trimmed: Chromium rejects an SDP whose last line lacks its CRLF.
-    let sdp = offer.sdp.clone();
-    if sdp.trim().is_empty() {
-        return Err("voice offer SDP is empty".to_string());
-    }
-    peer_connection
-        .set_local_description(offer)
-        .await
-        .map_err(|error| format!("failed to set voice local description: {error}"))?;
-    Ok(sdp)
 }
 
 /// Whether an answer takes up the audio section every voice offer contains.
@@ -601,6 +816,7 @@ fn connection_id_from_session_key(session_key: &str) -> Option<&str> {
 mod tests {
     use std::time::Duration;
 
+    use rtc::rtp::header::Header;
     use tokio::{net::UdpSocket, sync::Notify, time::timeout};
     use webrtc::peer_connection::RTCPeerConnectionState;
 
@@ -656,6 +872,7 @@ mod tests {
     struct BrowserPeerHandler {
         candidates: mpsc::UnboundedSender<RTCIceCandidateInit>,
         connected: Arc<Notify>,
+        tracks: mpsc::UnboundedSender<Arc<dyn TrackRemote>>,
     }
 
     #[async_trait::async_trait]
@@ -671,6 +888,121 @@ mod tests {
                 self.connected.notify_one();
             }
         }
+
+        async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+            let _ = self.tracks.send(track);
+        }
+    }
+
+    struct BrowserPeer {
+        connection_id: &'static str,
+        connection: Arc<dyn PeerConnection>,
+        microphone: Arc<TrackLocalStaticRTP>,
+        ssrc: u32,
+        tracks: mpsc::UnboundedReceiver<Arc<dyn TrackRemote>>,
+        signaling: JoinHandle<()>,
+    }
+
+    impl BrowserPeer {
+        async fn connect(runtime: Arc<VoiceRuntime>, user_id: &'static str) -> Self {
+            let start = runtime
+                .start_signaling(
+                    user_id,
+                    user_id,
+                    "guild",
+                    "voice-room",
+                    "guild-id",
+                    "room-id",
+                )
+                .await
+                .expect("voice signaling should start");
+            let (candidate_tx, mut candidate_rx) = mpsc::unbounded_channel();
+            let (track_tx, tracks) = mpsc::unbounded_channel();
+            let connected = Arc::new(Notify::new());
+            let mut media_engine = MediaEngine::default();
+            media_engine.register_default_codecs().unwrap();
+            let connection: Arc<dyn PeerConnection> = Arc::new(
+                PeerConnectionBuilder::new()
+                    .with_media_engine(media_engine)
+                    .with_handler(Arc::new(BrowserPeerHandler {
+                        candidates: candidate_tx,
+                        connected: Arc::clone(&connected),
+                        tracks: track_tx,
+                    }))
+                    .with_udp_addrs(vec!["0.0.0.0:0"])
+                    .build()
+                    .await
+                    .unwrap(),
+            );
+            let ssrc = rand::random();
+            let microphone = opus_track(user_id, ssrc);
+            connection.add_track(microphone.clone()).await.unwrap();
+
+            let SignalingStart {
+                offer,
+                mut candidates,
+                mut offers,
+                ..
+            } = start;
+            let signaling_connection = connection.clone();
+            let signaling = tokio::spawn(async move {
+                // Answer before gathering finishes. Both peers learn the other's
+                // candidates through trickle and answer subsequent roster offers.
+                let answer_offer = async |offer: VoiceOfferPayload| {
+                    signaling_connection
+                        .set_remote_description(RTCSessionDescription::offer(offer.sdp).unwrap())
+                        .await
+                        .unwrap();
+                    let answer = signaling_connection.create_answer(None).await.unwrap();
+                    let sdp = answer.sdp.clone();
+                    signaling_connection
+                        .set_local_description(answer)
+                        .await
+                        .unwrap();
+                    runtime
+                        .apply_answer(user_id, "guild", "voice-room", &sdp)
+                        .await
+                        .unwrap();
+                };
+                answer_offer(offer).await;
+                loop {
+                    tokio::select! {
+                        Some(offer) = offers.recv() => answer_offer(offer).await,
+                        Some(candidate) = candidate_rx.recv() => {
+                            runtime.apply_remote_candidate(user_id, "guild", "voice-room", &candidate.candidate, Some("0"), Some(0)).await.unwrap();
+                        }
+                        Some(candidate) = candidates.recv() => {
+                            signaling_connection.add_ice_candidate(RTCIceCandidateInit {
+                                candidate: candidate.candidate,
+                                sdp_mid: candidate.sdp_mid,
+                                sdp_mline_index: candidate.sdp_mline_index,
+                                ..Default::default()
+                            }).await.unwrap();
+                        }
+                        else => break,
+                    }
+                }
+            });
+            timeout(Duration::from_secs(10), connected.notified())
+                .await
+                .expect("browser should connect to the server peer");
+            Self {
+                connection_id: user_id,
+                connection,
+                microphone,
+                ssrc,
+                tracks,
+                signaling,
+            }
+        }
+
+        async fn close(self, runtime: &VoiceRuntime) {
+            self.signaling.abort();
+            self.connection.close().await.unwrap();
+            runtime
+                .leave_session(self.connection_id, "guild", "voice-room")
+                .await;
+        }
     }
 
     #[tokio::test]
@@ -678,93 +1010,67 @@ mod tests {
         // The STUN server never answers, so gathering is still under way when
         // the peers connect.
         let (runtime, _stun_server) = runtime_with_local_stun().await;
-        let mut start = runtime
-            .start_signaling(
-                "conn-1",
-                "user-1",
-                "guild",
-                "voice-room",
-                "guild-id",
-                "voice-room-id",
-            )
-            .await
-            .expect("voice signaling should start");
+        let runtime = Arc::new(runtime);
+        let browser = BrowserPeer::connect(runtime.clone(), "user-1").await;
+        browser.close(&runtime).await;
+    }
 
-        let (candidate_tx, mut candidate_rx) = mpsc::unbounded_channel();
-        let connected = Arc::new(Notify::new());
-        let mut media_engine = MediaEngine::default();
-        media_engine
-            .register_default_codecs()
-            .expect("browser codecs should register");
-        let browser = PeerConnectionBuilder::new()
-            .with_media_engine(media_engine)
-            .with_handler(Arc::new(BrowserPeerHandler {
-                candidates: candidate_tx,
-                connected: Arc::clone(&connected),
-            }))
-            .with_udp_addrs(vec!["0.0.0.0:0"])
-            .build()
-            .await
-            .expect("browser peer connection should build");
-        browser
-            .set_remote_description(
-                RTCSessionDescription::offer(start.offer.sdp).expect("server offer should parse"),
-            )
-            .await
-            .expect("browser should accept the server offer");
-        let answer = browser
-            .create_answer(None)
-            .await
-            .expect("browser should create an answer");
-        let answer_sdp = answer.sdp.clone();
-        browser
-            .set_local_description(answer)
-            .await
-            .expect("browser should apply its answer");
-
-        // Like a browser, answer before gathering finishes, so both sides only
-        // learn the other's candidates by trickle.
-        runtime
-            .apply_answer("conn-1", "guild", "voice-room", &answer_sdp)
-            .await
-            .expect("server should accept the browser answer");
-        let handshake = async {
-            loop {
-                tokio::select! {
-                    () = connected.notified() => return,
-                    Some(candidate) = candidate_rx.recv() => {
-                        runtime
-                            .apply_remote_candidate(
-                                "conn-1",
-                                "guild",
-                                "voice-room",
-                                &candidate.candidate,
-                                Some("0"),
-                                Some(0),
-                            )
-                            .await
-                            .expect("server should accept a trickled candidate");
-                    }
-                    Some(candidate) = start.candidates.recv() => {
-                        browser
-                            .add_ice_candidate(RTCIceCandidateInit {
-                                candidate: candidate.candidate,
-                                sdp_mid: candidate.sdp_mid,
-                                sdp_mline_index: candidate.sdp_mline_index,
-                                ..Default::default()
-                            })
-                            .await
-                            .expect("browser should accept a trickled candidate");
-                    }
-                }
+    async fn assert_audio_arrives(speaker: &BrowserPeer, listener: &mut BrowserPeer) {
+        let send_audio = async {
+            let mut interval = tokio::time::interval(Duration::from_millis(20));
+            for sequence_number in 1_u16.. {
+                interval.tick().await;
+                speaker
+                    .microphone
+                    .write_rtp(Packet {
+                        header: Header {
+                            version: 2,
+                            payload_type: OPUS_PAYLOAD_TYPE,
+                            sequence_number,
+                            timestamp: u32::from(sequence_number) * 960,
+                            ssrc: speaker.ssrc,
+                            ..Default::default()
+                        },
+                        payload: vec![0xf8, 0xff, 0xfe].into(), // Opus silence frame
+                    })
+                    .await
+                    .unwrap();
             }
         };
-        timeout(Duration::from_secs(10), handshake)
-            .await
-            .expect("browser should connect to the server peer");
+        let receive_audio = async {
+            let track = listener
+                .tracks
+                .recv()
+                .await
+                .expect("remote track should open");
+            assert_eq!(track.stream_id().await, speaker.connection_id);
+            while let Some(event) = track.poll().await {
+                if let TrackRemoteEvent::OnRtpPacket(packet) = event {
+                    assert_eq!(&packet.payload[..], [0xf8, 0xff, 0xfe]);
+                    return;
+                }
+            }
+            panic!("remote track ended before receiving audio");
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                () = send_audio => panic!("microphone stopped before forwarding audio"),
+                () = receive_audio => (),
+            }
+        })
+        .await
+        .expect("listener should receive relayed RTP");
+    }
 
-        let _ = browser.close().await;
-        runtime.leave_session("conn-1", "guild", "voice-room").await;
+    #[tokio::test]
+    async fn forwards_audio_in_both_directions_after_a_participant_joins() {
+        let runtime = Arc::new(runtime_without_stun());
+        let mut alice = BrowserPeer::connect(runtime.clone(), "alice").await;
+        let mut bob = BrowserPeer::connect(runtime.clone(), "bob").await;
+        assert_audio_arrives(&alice, &mut bob).await;
+        assert_audio_arrives(&bob, &mut alice).await;
+        bob.close(&runtime).await;
+        alice.close(&runtime).await;
     }
 
     #[tokio::test]
@@ -892,7 +1198,7 @@ mod tests {
         let runtime = runtime_without_stun();
         runtime.leave_session("conn-1", "guild", "voice-room").await;
         runtime.leave_session("conn-1", "guild", "voice-room").await;
-        assert!(runtime.sessions.is_empty());
+        assert!(runtime.sessions.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -921,12 +1227,17 @@ mod tests {
             .await
             .expect("switch signaling should start");
 
-        assert!(runtime.participants_for_channel("voice-a-id").is_empty());
-        let participants = runtime.participants_for_channel("voice-b-id");
+        assert!(
+            runtime
+                .participants_for_channel("voice-a-id")
+                .await
+                .is_empty()
+        );
+        let participants = runtime.participants_for_channel("voice-b-id").await;
         assert_eq!(participants.len(), 1);
         assert_eq!(participants[0].user_id, "user-1");
         assert_eq!(
-            runtime.channels_for_connection("conn-1"),
+            runtime.channels_for_connection("conn-1").await,
             vec![VoiceChannelRef {
                 guild_id: "guild-id".to_string(),
                 channel_id: "voice-b-id".to_string(),
@@ -960,8 +1271,9 @@ mod tests {
                     is_speaking: true,
                 },
             )
+            .await
             .expect("voice participant state update should work");
-        let participants = runtime.participants_for_channel("voice-room-id");
+        let participants = runtime.participants_for_channel("voice-room-id").await;
         assert_eq!(participants.len(), 1);
         assert_eq!(participants[0].user_id, "user-1");
         assert!(participants[0].is_muted);
@@ -1044,11 +1356,11 @@ mod tests {
             ])
         );
 
-        let channel_a_participants = runtime.participants_for_channel("voice-a-id");
+        let channel_a_participants = runtime.participants_for_channel("voice-a-id").await;
         assert_eq!(channel_a_participants.len(), 1);
         assert_eq!(channel_a_participants[0].user_id, "user-2");
 
-        let channel_b_participants = runtime.participants_for_channel("voice-b-id");
+        let channel_b_participants = runtime.participants_for_channel("voice-b-id").await;
         assert_eq!(channel_b_participants.len(), 1);
         assert_eq!(channel_b_participants[0].user_id, "user-1");
 
@@ -1128,12 +1440,17 @@ mod tests {
             ])
         );
         assert_eq!(
-            runtime.participants_for_channel("voice-a-id")[0].user_id,
+            runtime.participants_for_channel("voice-a-id").await[0].user_id,
             "other-user"
         );
-        assert!(runtime.participants_for_channel("voice-b-id").is_empty());
+        assert!(
+            runtime
+                .participants_for_channel("voice-b-id")
+                .await
+                .is_empty()
+        );
         assert_eq!(
-            runtime.participants_for_channel("other-voice-a-id")[0].user_id,
+            runtime.participants_for_channel("other-voice-a-id").await[0].user_id,
             "target"
         );
         assert!(

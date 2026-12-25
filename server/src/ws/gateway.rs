@@ -21,8 +21,8 @@ use crate::{
     services::{dm_service, message_service, moderation_service, presence_service},
     webrtc::{
         signaling::{
-            VoiceIceCandidatePayload as ServerVoiceIceCandidatePayload, VoiceParticipantPayload,
-            VoiceStateUpdatePayload as ServerVoiceStateUpdatePayload,
+            VoiceIceCandidatePayload as ServerVoiceIceCandidatePayload, VoiceOfferPayload,
+            VoiceParticipantPayload, VoiceStateUpdatePayload as ServerVoiceStateUpdatePayload,
         },
         voice_channel::{
             DisconnectedVoiceSessions, VoiceChannelRef, VoiceParticipantStateUpdate, VoiceRuntime,
@@ -669,7 +669,7 @@ async fn build_voice_state_update_payload(
         .map(|member| (member.user_id.clone(), UserProfile::from(member)))
         .collect();
 
-    let participant_states = voice_runtime.participants_for_channel(channel_id);
+    let participant_states = voice_runtime.participants_for_channel(channel_id).await;
     let mut participants = Vec::with_capacity(participant_states.len());
     for participant in participant_states {
         let profile = match profile_by_user.get(&participant.user_id) {
@@ -732,6 +732,7 @@ async fn broadcast_voice_state_update(
     targets.extend(
         voice_runtime
             .connections_for_channel(channel_id)
+            .await
             .into_iter()
             .map(|target| (target.connection_id, (target.user_id, target.signaling))),
     );
@@ -820,7 +821,7 @@ async fn handle_voice_join(
     }
 
     let previous_channels = switched_channels_to_rebroadcast(
-        voice_runtime.channels_for_connection(connection_id),
+        voice_runtime.channels_for_connection(connection_id).await,
         &guild.id,
         &channel.id,
     );
@@ -841,9 +842,10 @@ async fn handle_voice_join(
         &start.connection_state,
     );
     registry::send_event(connection_id, ServerOp::VoiceOffer, &start.offer);
-    tokio::spawn(forward_voice_candidates(
+    tokio::spawn(forward_voice_signals(
         connection_id.to_string(),
         start.candidates,
+        start.offers,
     ));
     for previous_channel in previous_channels {
         broadcast_voice_state_update(
@@ -858,14 +860,25 @@ async fn handle_voice_join(
     Ok(())
 }
 
-/// Trickles the server's ICE candidates to the client until the voice session
-/// closes.
-async fn forward_voice_candidates(
+/// Sends trickled ICE candidates and subsequent offers for this voice session.
+async fn forward_voice_signals(
     connection_id: String,
     mut candidates: mpsc::UnboundedReceiver<ServerVoiceIceCandidatePayload>,
+    mut offers: mpsc::UnboundedReceiver<VoiceOfferPayload>,
 ) {
-    while let Some(candidate) = candidates.recv().await {
-        registry::send_event(&connection_id, ServerOp::VoiceIceCandidate, &candidate);
+    while !offers.is_closed() {
+        tokio::select! {
+            offer = offers.recv() => {
+                let Some(offer) = offer.filter(|_| !offers.is_closed()) else { break };
+                registry::send_event(&connection_id, ServerOp::VoiceOffer, &offer);
+            }
+            Some(candidate) = candidates.recv() => {
+                if offers.is_closed() {
+                    break;
+                }
+                registry::send_event(&connection_id, ServerOp::VoiceIceCandidate, &candidate);
+            }
+        }
     }
 }
 
@@ -970,7 +983,7 @@ pub async fn revalidate_voice_permissions(
     channel_id: Option<&str>,
 ) {
     let _access = voice_runtime.session_access.write().await;
-    let active_channels = voice_runtime.active_channel_ids_in_guild(guild_id);
+    let active_channels = voice_runtime.active_channel_ids_in_guild(guild_id).await;
     if active_channels.is_empty() {
         return;
     }
@@ -996,6 +1009,7 @@ pub async fn revalidate_voice_permissions(
             }
             let participant_ids = voice_runtime
                 .participants_for_channel(&active_channel_id)
+                .await
                 .into_iter()
                 .map(|participant| participant.user_id)
                 .collect::<Vec<_>>();
@@ -1133,6 +1147,7 @@ async fn handle_voice_state_update(
                 is_speaking: payload.is_speaking,
             },
         )
+        .await
         .map_err(AppError::ValidationError)?;
     broadcast_voice_state_update(pool, voice_runtime, &channel.guild_id, &channel.channel_id).await
 }
@@ -1414,7 +1429,7 @@ pub async fn handle_socket(
     }
 
     let voice_access = voice_runtime.session_access.read().await;
-    let disconnected_channels = voice_runtime.channels_for_connection(&connection_id);
+    let disconnected_channels = voice_runtime.channels_for_connection(&connection_id).await;
     voice_runtime.clear_connection(&connection_id).await;
     for channel in disconnected_channels {
         if let Err(error) = broadcast_voice_state_update(

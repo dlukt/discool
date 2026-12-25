@@ -102,7 +102,6 @@ export class VoiceWebRtcClient {
     sdp: string,
     onPeerState: PeerStateListener,
   ): Promise<void> {
-    this.close()
     const session = this.session
     try {
       await this.answerOffer(context, sdp, onPeerState, session)
@@ -118,12 +117,16 @@ export class VoiceWebRtcClient {
     onPeerState: PeerStateListener,
     session: number,
   ): Promise<void> {
-    const localAudioTrack = await this.requestLocalAudioTrack(session)
-    if (!localAudioTrack) return
-    const connection = this.createPeerConnection(context, onPeerState)
-    this.peerConnection = connection
+    let connection = this.peerConnection
+    if (!connection) {
+      const localAudio = await this.requestLocalAudio(session)
+      if (!localAudio || session !== this.session) return
+      connection = this.createPeerConnection(context, onPeerState)
+      this.peerConnection = connection
+      // addTrack lets the offered microphone section adopt this sender.
+      connection.addTrack(localAudio.audioTrack, localAudio.stream)
+    }
 
-    connection.addTransceiver(localAudioTrack, { direction: 'sendrecv' })
     await connection.setRemoteDescription({ type: 'offer', sdp })
     await this.flushPendingCandidates()
 
@@ -246,9 +249,9 @@ export class VoiceWebRtcClient {
   }
 
   /** Resolves to null when the session was closed in the meantime. */
-  private async requestLocalAudioTrack(
+  private async requestLocalAudio(
     session: number,
-  ): Promise<MediaStreamTrack | null> {
+  ): Promise<{ audioTrack: MediaStreamTrack; stream: MediaStream } | null> {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -274,7 +277,7 @@ export class VoiceWebRtcClient {
     this.localAudioTrack = audioTrack
     audioTrack.enabled = !this.isMuted
     this.startSpeakingDetection(stream)
-    return audioTrack
+    return { audioTrack, stream }
   }
 
   private stopLocalStream(): void {
@@ -372,9 +375,19 @@ export class VoiceWebRtcClient {
   private attachRemoteStream(stream: MediaStream): void {
     if (typeof Audio === 'undefined') return
     const streamId = this.resolveStreamId(stream)
-    if (this.remoteOutputsByStreamId.has(streamId)) {
-      const existing = this.remoteOutputsByStreamId.get(streamId)
-      if (!existing) return
+    const existing = this.remoteOutputsByStreamId.get(streamId)
+    if (existing?.audioElement.srcObject === stream) return
+    stream.addEventListener(
+      'removetrack',
+      () => {
+        const output = this.remoteOutputsByStreamId.get(streamId)
+        if (output?.audioElement.srcObject !== stream) return
+        this.cleanupRemoteAudioOutput(output)
+        this.remoteOutputsByStreamId.delete(streamId)
+      },
+      { once: true },
+    )
+    if (existing) {
       existing.audioElement.srcObject = stream
       existing.audioElement.muted = this.isDeafened
       return
