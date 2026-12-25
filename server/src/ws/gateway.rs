@@ -913,7 +913,7 @@ pub async fn disconnect_user_from_voice_channel(
     let disconnected = voice_runtime
         .disconnect_user_from_channel(guild_id, channel_id, target_user_id)
         .await;
-    notify_voice_evictions(disconnected);
+    notify_voice_evictions(disconnected, "kicked");
     broadcast_voice_state_update(pool, voice_runtime, guild_id, channel_id).await
 }
 
@@ -927,8 +927,39 @@ pub async fn disconnect_user_from_voice_guild(
     let disconnected = voice_runtime
         .disconnect_user_from_guild(guild_id, target_user_id)
         .await;
-    for channel_id in notify_voice_evictions(disconnected) {
+    for channel_id in notify_voice_evictions(disconnected, "kicked") {
         broadcast_voice_eviction(pool, voice_runtime, guild_id, &channel_id).await;
+    }
+}
+
+// Call while holding the voice session write lock across the deletion.
+pub async fn disconnect_deleted_voice_channels(
+    voice_runtime: &VoiceRuntime,
+    guild_id: &str,
+    channel_id: Option<&str>,
+) {
+    let disconnected = voice_runtime
+        .disconnect_deleted_channels(guild_id, channel_id)
+        .await;
+    notify_voice_evictions(disconnected, "channel_deleted");
+}
+
+pub async fn notify_channel_list_update(pool: &DbPool, guild_id: &str, guild_slug: &str) {
+    match guild_member::list_guild_user_ids(pool, guild_id).await {
+        Ok(user_ids) => broadcast_guild_update(guild_slug, "channels_changed", &user_ids),
+        Err(error) => {
+            tracing::warn!(?error, %guild_id, "Failed to notify guild members of channel changes");
+        }
+    }
+}
+
+pub fn broadcast_guild_update(guild_slug: &str, event: &str, user_ids: &[String]) {
+    let payload = json!({ "guild_slug": guild_slug, "event": event });
+    for target in registry::user_connection_targets(user_ids) {
+        if event == "guild_deleted" {
+            registry::unsubscribe(&target.connection_id, guild_slug, None);
+        }
+        registry::send_event(&target.connection_id, ServerOp::GuildUpdate, &payload);
     }
 }
 
@@ -993,13 +1024,16 @@ pub async fn revalidate_voice_permissions(
             .retain_channel_users(guild_id, &active_channel_id, &allowed_viewers)
             .await;
         if !disconnected.is_empty() {
-            notify_voice_evictions(disconnected);
+            notify_voice_evictions(disconnected, "kicked");
             broadcast_voice_eviction(pool, voice_runtime, guild_id, &active_channel_id).await;
         }
     }
 }
 
-fn notify_voice_evictions(disconnected: DisconnectedVoiceSessions) -> BTreeSet<String> {
+fn notify_voice_evictions(
+    disconnected: DisconnectedVoiceSessions,
+    reason: &str,
+) -> BTreeSet<String> {
     let mut affected_channel_ids = BTreeSet::new();
     for ((channel_id, context), connection_ids) in disconnected {
         // The reason keeps clients from treating this as a dropped connection
@@ -1008,7 +1042,7 @@ fn notify_voice_evictions(disconnected: DisconnectedVoiceSessions) -> BTreeSet<S
             "guild_slug": context.guild_slug,
             "channel_slug": context.channel_slug,
             "state": "disconnected",
-            "reason": "kicked",
+            "reason": reason,
         });
         for connection_id in connection_ids {
             registry::send_event(&connection_id, ServerOp::VoiceConnectionState, &payload);
@@ -1036,6 +1070,7 @@ async fn handle_voice_answer(
     connection_id: &str,
     payload: VoiceAnswerPayload,
 ) -> Result<(), AppError> {
+    let _access = voice_runtime.session_access.read().await;
     if payload.sdp_type != "answer" {
         return Err(AppError::ValidationError(
             "sdp_type must be `answer`".to_string(),
@@ -1059,6 +1094,7 @@ async fn handle_voice_ice_candidate(
     connection_id: &str,
     payload: VoiceIceCandidatePayload,
 ) -> Result<(), AppError> {
+    let _access = voice_runtime.session_access.read().await;
     if payload.candidate.trim().is_empty() {
         return Err(AppError::ValidationError(
             "candidate is required".to_string(),

@@ -572,6 +572,30 @@ describe('voiceState', () => {
     expect(leaveCalls).toHaveLength(1)
   })
 
+  it('ends a deleted channel call and cancels pending reconnect attempts', () => {
+    voiceState.activateVoiceChannel('lobby', 'voice-room')
+    voiceState.status = 'connected'
+    const context = { guild_slug: 'lobby', channel_slug: 'voice-room' }
+    emitEnvelope({
+      op: 'voice_connection_state',
+      d: { ...context, state: 'disconnected' },
+    })
+    expect(voiceState.status).toBe('retrying')
+    wsSend.mockClear()
+
+    emitEnvelope({
+      op: 'voice_connection_state',
+      d: { ...context, state: 'disconnected', reason: 'channel_deleted' },
+    })
+    vi.advanceTimersByTime(35_000)
+
+    expect(voiceState.status).toBe('idle')
+    expect(voiceState.isInCall()).toBe(false)
+    expect(voiceState.activeChannelSlug).toBeNull()
+    expect(wsSend).not.toHaveBeenCalled()
+    expect(toastState.show).not.toHaveBeenCalled()
+  })
+
   it('starts reconnect lifecycle when connection-state becomes disconnected', () => {
     voiceState.activateVoiceChannel('lobby', 'voice-room')
     voiceState.status = 'connected'

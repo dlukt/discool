@@ -291,7 +291,7 @@ function resetControlState(): void {
   voiceClient.setDeafened(false)
 }
 
-function leaveCall(): void {
+function leaveCall(notifyServer = true): void {
   if (
     voiceState.activeGuildSlug === null &&
     voiceState.activeChannelSlug === null &&
@@ -315,7 +315,7 @@ function leaveCall(): void {
   // Before leaving: this can still send an update for the channel.
   voiceClient.close()
   if (context) {
-    sendLeaveSignal(context)
+    if (notifyServer) sendLeaveSignal(context)
     removeChannelSnapshot(context)
   }
   voiceState.activeGuildSlug = null
@@ -653,6 +653,10 @@ function handleVoiceConnectionState(payload: VoiceConnectionStateWire): void {
     return
   }
   if (state === 'disconnected') {
+    if (payload.reason === 'channel_deleted') {
+      leaveCall(false)
+      return
+    }
     if (payload.reason === 'kicked') {
       leaveCall()
       toastState.show({ variant: 'error', message: VOICE_KICKED_MESSAGE })

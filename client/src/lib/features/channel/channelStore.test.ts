@@ -12,8 +12,17 @@ const channelApi = vi.hoisted(() => ({
   reorderChannels: vi.fn(),
   setCategoryCollapsed: vi.fn(),
 }))
+const envelopeListeners = vi.hoisted(
+  () => new Set<(envelope: unknown) => void>(),
+)
 
 vi.mock('./channelApi', () => channelApi)
+vi.mock('$lib/ws/client', () => ({
+  wsClient: {
+    subscribe: (listener: (envelope: unknown) => void) =>
+      envelopeListeners.add(listener),
+  },
+}))
 
 import { channelState } from './channelStore.svelte'
 
@@ -174,6 +183,80 @@ describe('channelStore', () => {
     ])
     expect(channelApi.listChannels).not.toHaveBeenCalled()
     expect(channelApi.listCategories).not.toHaveBeenCalled()
+  })
+
+  it('refreshes an open guild after a change arrives during its first load', async () => {
+    const first = deferred<TestChannel[]>()
+    const general: TestChannel = {
+      id: 'general',
+      slug: 'general',
+      name: 'General',
+      channelType: 'text',
+      position: 0,
+      isDefault: true,
+      categorySlug: null,
+      createdAt: '2026-02-28T00:00:00.000Z',
+    }
+    const voice: TestChannel = {
+      ...general,
+      id: 'voice',
+      slug: 'voice',
+      name: 'Voice',
+      channelType: 'voice',
+      isDefault: false,
+    }
+    vi.mocked(channelApi.listCategories).mockResolvedValue([])
+    vi.mocked(channelApi.listChannels)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([general])
+
+    const initialLoad = channelState.loadChannels('guild-a')
+    for (const listener of envelopeListeners) {
+      listener({
+        op: 'guild_update',
+        d: { guild_slug: 'guild-a', event: 'channels_changed' },
+      })
+    }
+    first.resolve([general, voice])
+    await initialLoad
+
+    expect(channelApi.listChannels).toHaveBeenCalledTimes(2)
+    expect(channelState.activeGuild).toBe('guild-a')
+    expect(channelState.channels.map(({ slug }) => slug)).toEqual(['general'])
+  })
+
+  it('refreshes a cached guild without switching the active guild', async () => {
+    const general: TestChannel = {
+      id: 'general',
+      slug: 'general',
+      name: 'General',
+      channelType: 'text',
+      position: 0,
+      isDefault: true,
+      categorySlug: null,
+      createdAt: '2026-02-28T00:00:00.000Z',
+    }
+    vi.mocked(channelApi.listCategories).mockResolvedValue([])
+    vi.mocked(channelApi.listChannels)
+      .mockResolvedValueOnce([general])
+      .mockResolvedValueOnce([general])
+      .mockResolvedValueOnce([{ ...general, slug: 'renamed' }])
+
+    await channelState.loadChannels('guild-a')
+    await channelState.loadChannels('guild-b')
+    for (const listener of envelopeListeners) {
+      listener({
+        op: 'guild_update',
+        d: { guild_slug: 'guild-a', event: 'channels_changed' },
+      })
+    }
+    await vi.waitFor(() => {
+      expect(channelState.cachedChannelsByGuild['guild-a'][0].slug).toBe(
+        'renamed',
+      )
+    })
+    expect(channelState.activeGuild).toBe('guild-b')
+    expect(channelState.channels[0].slug).toBe('general')
   })
 
   it('clears loading when switching from an in-flight guild to cached guild data', async () => {

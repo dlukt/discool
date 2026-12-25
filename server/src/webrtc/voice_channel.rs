@@ -391,6 +391,17 @@ impl VoiceRuntime {
             .await
     }
 
+    pub async fn disconnect_deleted_channels(
+        &self,
+        guild_id: &str,
+        channel_id: Option<&str>,
+    ) -> DisconnectedVoiceSessions {
+        self.disconnect_matching_sessions(guild_id, |session| {
+            channel_id.is_none_or(|id| session.channel.channel_id == id)
+        })
+        .await
+    }
+
     pub async fn retain_channel_users(
         &self,
         guild_id: &str,
