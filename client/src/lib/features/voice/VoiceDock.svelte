@@ -32,7 +32,12 @@ const muteMembersPermission = GUILD_PERMISSION_CATALOG.find(
 )
 
 let participantsOpen = $state(false)
-let kickTarget = $state<VoiceParticipant | null>(null)
+// Holds the call it was opened for, as the user can switch with it open.
+let kickTarget = $state<{
+  guildSlug: string
+  channelSlug: string
+  participant: VoiceParticipant
+} | null>(null)
 let kickReason = $state('')
 let kickSubmitting = $state(false)
 let kickError = $state<string | null>(null)
@@ -53,15 +58,24 @@ let canKick = $derived.by(() => {
 
 $effect(() => {
   if (!kickTarget) return
-  const { userId } = kickTarget
-  if (participants.some((participant) => participant.userId === userId)) return
+  const { userId } = kickTarget.participant
+  if (
+    kickTarget.guildSlug === guildSlug &&
+    kickTarget.channelSlug === channelSlug &&
+    participants.some((participant) => participant.userId === userId)
+  ) {
+    return
+  }
   kickTarget = null
 })
 
 function openKickDialog(participantUserId: string): void {
   if (!canKick || kickSubmitting) return
-  kickTarget =
-    participants.find((entry) => entry.userId === participantUserId) ?? null
+  const participant = participants.find(
+    (entry) => entry.userId === participantUserId,
+  )
+  if (!participant) return
+  kickTarget = { guildSlug, channelSlug, participant }
   kickReason = ''
   kickError = null
 }
@@ -86,9 +100,9 @@ async function submitKick(): Promise<void> {
   kickSubmitting = true
   kickError = null
   try {
-    await createVoiceKick(guildSlug, {
-      targetUserId: kickTarget.userId,
-      channelSlug,
+    await createVoiceKick(kickTarget.guildSlug, {
+      targetUserId: kickTarget.participant.userId,
+      channelSlug: kickTarget.channelSlug,
       reason,
     })
     toastState.show({ variant: 'success', message: 'User kicked from voice' })
@@ -133,7 +147,9 @@ async function submitKick(): Promise<void> {
 />
 
 {#if kickTarget}
-  {const kickName = $derived(kickTarget.displayName ?? kickTarget.username)}
+  {const kickName = $derived(
+    kickTarget.participant.displayName ?? kickTarget.participant.username,
+  )}
   <Modal
     title={`Kick ${kickName}`}
     label={`Kick ${kickName} from voice`}

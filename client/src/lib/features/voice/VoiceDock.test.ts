@@ -121,6 +121,28 @@ describe('VoiceDock', () => {
     ).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['channel', { channelSlug: 'games', channelName: 'Games' }],
+    ['guild', { guildSlug: 'workshop', guildName: 'Workshop' }],
+  ])(
+    'drops the kick dialog when the call moves to another %s',
+    async (_name, change) => {
+      const { getByTestId, queryByTestId, rerender } = render(VoiceDock, props)
+      await openParticipant(getByTestId)
+      await fireEvent.click(getByTestId('voice-participant-kick-user-2'))
+      await fireEvent.input(getByTestId('voice-kick-reason-input'), {
+        target: { value: 'meant for the first call' },
+      })
+
+      // The same user can be in both, connected twice.
+      await rerender({ ...props, ...change })
+      expect(queryByTestId('voice-kick-dialog')).not.toBeInTheDocument()
+
+      await fireEvent.click(getByTestId('voice-participant-kick-user-2'))
+      expect(getByTestId('voice-kick-reason-input')).toHaveValue('')
+    },
+  )
+
   it('requires a reason to kick and shows the success toast', async () => {
     const { getByTestId, getByText, queryByTestId } = render(VoiceDock, props)
     await openParticipant(getByTestId)
