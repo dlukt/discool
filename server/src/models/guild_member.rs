@@ -259,6 +259,9 @@ pub async fn find_user_profile_by_id(
     Ok(profile)
 }
 
+/// Whether both users belong to at least one common guild.
+///
+/// Owners have no `guild_members` row, so ownership is matched separately.
 pub async fn users_share_guild(
     pool: &DbPool,
     left_user_id: &str,
@@ -268,13 +271,19 @@ pub async fn users_share_guild(
         DbPool::Postgres(pool) => {
             sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(
-                SELECT 1
-                FROM guild_members left_member
-                JOIN guild_members right_member
-                  ON right_member.guild_id = left_member.guild_id
-                WHERE left_member.user_id = $1
-                  AND right_member.user_id = $2
-            )",
+                    SELECT 1
+                    FROM (
+                        SELECT guild_id FROM guild_members WHERE user_id = $1
+                        UNION ALL
+                        SELECT id AS guild_id FROM guilds WHERE owner_id = $1
+                    ) left_guild
+                    JOIN (
+                        SELECT guild_id FROM guild_members WHERE user_id = $2
+                        UNION ALL
+                        SELECT id AS guild_id FROM guilds WHERE owner_id = $2
+                    ) right_guild
+                      ON right_guild.guild_id = left_guild.guild_id
+                )",
             )
             .bind(left_user_id)
             .bind(right_user_id)
@@ -283,13 +292,19 @@ pub async fn users_share_guild(
         }
         DbPool::Sqlite(pool) => sqlx::query_scalar::<_, i64>(
             "SELECT EXISTS(
-                SELECT 1
-                FROM guild_members left_member
-                JOIN guild_members right_member
-                  ON right_member.guild_id = left_member.guild_id
-                WHERE left_member.user_id = ?1
-                  AND right_member.user_id = ?2
-            )",
+                    SELECT 1
+                    FROM (
+                        SELECT guild_id FROM guild_members WHERE user_id = ?1
+                        UNION ALL
+                        SELECT id AS guild_id FROM guilds WHERE owner_id = ?1
+                    ) left_guild
+                    JOIN (
+                        SELECT guild_id FROM guild_members WHERE user_id = ?2
+                        UNION ALL
+                        SELECT id AS guild_id FROM guilds WHERE owner_id = ?2
+                    ) right_guild
+                      ON right_guild.guild_id = left_guild.guild_id
+                )",
         )
         .bind(left_user_id)
         .bind(right_user_id)

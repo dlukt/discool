@@ -6715,7 +6715,6 @@ async fn dm_open_requires_shared_guild_membership() {
 
     let url = format!("sqlite:{}", db_path.display());
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
-    let owner_user_id = user_id_by_username(&pool, "dm-owner").await;
     let peer_user_id = user_id_by_username(&pool, "dm-peer").await;
 
     let open_dm_body = json!({ "user_id": peer_user_id }).to_string();
@@ -6734,7 +6733,6 @@ async fn dm_open_requires_shared_guild_membership() {
     let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
     let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
 
-    add_guild_member(&pool, &guild_id, &owner_user_id).await;
     add_guild_member(&pool, &guild_id, &peer_user_id).await;
 
     let opened = http_post_with_bearer(&addr, "/api/v1/dms", &open_dm_body, &owner_token).await;
@@ -6747,6 +6745,131 @@ async fn dm_open_requires_shared_guild_membership() {
             .unwrap_or(false),
         "expected non-empty dm_slug in open DM response"
     );
+}
+
+#[tokio::test]
+async fn dm_works_between_guild_owner_and_member() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    let db_path = dir.join("discool.db");
+    fs::write(&db_path, "").unwrap();
+    write_server_config_with_db_url(
+        &dir.join("config.toml"),
+        "127.0.0.1",
+        port,
+        None,
+        "sqlite://./discool.db",
+    );
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let owner_token = register_and_authenticate(&addr, "dm-guild-owner", [143u8; 32]).await;
+    let member_token = register_and_authenticate(&addr, "dm-guild-member", [144u8; 32]).await;
+    let other_owner_token = register_and_authenticate(&addr, "dm-other-owner", [145u8; 32]).await;
+
+    let url = format!("sqlite:{}", db_path.display());
+    let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let owner_user_id = user_id_by_username(&pool, "dm-guild-owner").await;
+    let member_user_id = user_id_by_username(&pool, "dm-guild-member").await;
+
+    let guild_body = json!({ "name": "DM Owner Guild" }).to_string();
+    let guild_res = http_post_with_bearer(&addr, "/api/v1/guilds", &guild_body, &owner_token).await;
+    assert_eq!(response_status(&guild_res), 201);
+    let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
+    let guild_slug = guild_json["data"]["slug"].as_str().unwrap().to_string();
+
+    let other_guild_body = json!({ "name": "DM Other Guild" }).to_string();
+    let other_guild_res = http_post_with_bearer(
+        &addr,
+        "/api/v1/guilds",
+        &other_guild_body,
+        &other_owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&other_guild_res), 201);
+
+    let invite_res = http_post_with_bearer(
+        &addr,
+        &format!("/api/v1/guilds/{guild_slug}/invites"),
+        &json!({ "type": "reusable" }).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&invite_res), 201);
+    let invite_json: serde_json::Value = serde_json::from_str(response_body(&invite_res)).unwrap();
+    let invite_code = invite_json["data"]["code"].as_str().unwrap().to_string();
+    let join_res = http_post_with_bearer(
+        &addr,
+        &format!("/api/v1/invites/{invite_code}/join"),
+        "{}",
+        &member_token,
+    )
+    .await;
+    assert_eq!(response_status(&join_res), 200);
+
+    let dm_with_owner = json!({ "user_id": owner_user_id }).to_string();
+    let dm_with_member = json!({ "user_id": member_user_id }).to_string();
+
+    let opened_by_owner =
+        http_post_with_bearer(&addr, "/api/v1/dms", &dm_with_member, &owner_token).await;
+    assert_eq!(response_status(&opened_by_owner), 200);
+    let opened_by_owner_json: serde_json::Value =
+        serde_json::from_str(response_body(&opened_by_owner)).unwrap();
+    let dm_slug = opened_by_owner_json["data"]["dm_slug"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let opened_by_member =
+        http_post_with_bearer(&addr, "/api/v1/dms", &dm_with_owner, &member_token).await;
+    assert_eq!(response_status(&opened_by_member), 200);
+    let opened_by_member_json: serde_json::Value =
+        serde_json::from_str(response_body(&opened_by_member)).unwrap();
+    assert_eq!(
+        opened_by_member_json["data"]["dm_slug"],
+        json!(dm_slug.as_str())
+    );
+
+    for (token, content) in [
+        (&owner_token, "hello from the owner"),
+        (&member_token, "hello from the member"),
+    ] {
+        let (mut stream, response) = websocket_connect(&addr, "/ws", Some(token)).await;
+        assert_eq!(response_status(&response), 101);
+        let _ = websocket_read_json_with_op(&mut stream, "hello", 1_500).await;
+        websocket_send_text_frame(
+            &mut stream,
+            &json!({
+                "op": "c_dm_subscribe",
+                "d": { "dm_slug": dm_slug.as_str() }
+            })
+            .to_string(),
+        )
+        .await;
+        websocket_send_text_frame(
+            &mut stream,
+            &json!({
+                "op": "c_dm_message_create",
+                "d": { "dm_slug": dm_slug.as_str(), "content": content }
+            })
+            .to_string(),
+        )
+        .await;
+        let event = websocket_read_json_with_op(&mut stream, "dm_message_create", 1_500)
+            .await
+            .expect("DM author should receive dm_message_create");
+        assert_eq!(event["d"]["content"], json!(content));
+    }
+
+    // Owning some other guild does not count as sharing one.
+    for body in [&dm_with_owner, &dm_with_member] {
+        let forbidden = http_post_with_bearer(&addr, "/api/v1/dms", body, &other_owner_token).await;
+        assert_eq!(response_status(&forbidden), 403);
+    }
 }
 
 #[tokio::test]
@@ -6776,7 +6899,6 @@ async fn dm_history_access_is_limited_to_dm_participants() {
 
     let url = format!("sqlite:{}", db_path.display());
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
-    let owner_user_id = user_id_by_username(&pool, "dm-history-owner").await;
     let participant_user_id = user_id_by_username(&pool, "dm-history-participant").await;
 
     let guild_body = json!({ "name": "DM History Guild" }).to_string();
@@ -6784,7 +6906,6 @@ async fn dm_history_access_is_limited_to_dm_participants() {
     assert_eq!(response_status(&guild_res), 201);
     let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
     let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
-    add_guild_member(&pool, &guild_id, &owner_user_id).await;
     add_guild_member(&pool, &guild_id, &participant_user_id).await;
 
     let open_dm_body = json!({ "user_id": participant_user_id }).to_string();
@@ -6839,7 +6960,6 @@ async fn dm_message_send_requires_shared_guild_membership() {
 
     let url = format!("sqlite:{}", db_path.display());
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
-    let owner_user_id = user_id_by_username(&pool, "dm-send-owner").await;
     let participant_user_id = user_id_by_username(&pool, "dm-send-participant").await;
 
     let guild_body = json!({ "name": "DM Send Guild" }).to_string();
@@ -6847,7 +6967,6 @@ async fn dm_message_send_requires_shared_guild_membership() {
     assert_eq!(response_status(&guild_res), 201);
     let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
     let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
-    add_guild_member(&pool, &guild_id, &owner_user_id).await;
     add_guild_member(&pool, &guild_id, &participant_user_id).await;
 
     let open_dm_body = json!({ "user_id": participant_user_id }).to_string();
@@ -6918,7 +7037,6 @@ async fn websocket_dm_message_fanout_targets_dm_participants_only() {
 
     let url = format!("sqlite:{}", db_path.display());
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
-    let owner_user_id = user_id_by_username(&pool, "dm-ws-owner").await;
     let participant_user_id = user_id_by_username(&pool, "dm-ws-participant").await;
 
     let guild_body = json!({ "name": "DM WS Guild" }).to_string();
@@ -6926,7 +7044,6 @@ async fn websocket_dm_message_fanout_targets_dm_participants_only() {
     assert_eq!(response_status(&guild_res), 201);
     let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
     let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
-    add_guild_member(&pool, &guild_id, &owner_user_id).await;
     add_guild_member(&pool, &guild_id, &participant_user_id).await;
 
     let open_dm_body = json!({ "user_id": participant_user_id }).to_string();
@@ -7048,7 +7165,6 @@ async fn websocket_dm_activity_is_emitted_for_non_author_participants() {
     assert_eq!(response_status(&guild_res), 201);
     let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
     let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
-    add_guild_member(&pool, &guild_id, &owner_user_id).await;
     add_guild_member(&pool, &guild_id, &participant_user_id).await;
 
     let open_dm_body = json!({ "user_id": participant_user_id }).to_string();
