@@ -203,7 +203,7 @@ pub async fn upsert_channel_permission_override(
     gateway::revalidate_voice_permissions(
         &state.pool,
         state.voice_runtime.as_ref(),
-        &guild_slug,
+        &saved.guild_id,
         Some(&saved.channel_id),
     )
     .await;
@@ -227,7 +227,7 @@ pub async fn delete_channel_permission_override(
         gateway::revalidate_voice_permissions(
             &state.pool,
             state.voice_runtime.as_ref(),
-            &guild_slug,
+            &deleted.guild_id,
             Some(&deleted.channel_id),
         )
         .await;

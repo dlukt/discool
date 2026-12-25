@@ -144,6 +144,7 @@ pub async fn create_kick(
         moderation_service::create_kick(&state.pool, &user.user_id, &guild_slug, input).await?;
     handle_guild_member_removal(
         &state,
+        &created.guild_id,
         &created.guild_slug,
         &created.actor_user_id,
         &created.target_user_id,
@@ -168,7 +169,7 @@ pub async fn create_voice_kick(
     gateway::disconnect_user_from_voice_channel(
         &state.pool,
         state.voice_runtime.as_ref(),
-        &created.guild_slug,
+        &created.guild_id,
         &created.channel_id,
         &created.target_user_id,
     )
@@ -195,6 +196,7 @@ pub async fn create_ban(
     .await?;
     handle_guild_member_removal(
         &state,
+        &created.guild_id,
         &created.guild_slug,
         &created.actor_user_id,
         &created.target_user_id,
@@ -347,9 +349,10 @@ pub async fn act_on_report(
         &user.user_id,
         &guild_slug,
         input,
-        |guild_slug, target_user_id, action_type| async move {
+        |guild_id, guild_slug, target_user_id, action_type| async move {
             handle_guild_member_removal(
                 state_ref,
+                &guild_id,
                 &guild_slug,
                 actor_user_id,
                 &target_user_id,
@@ -681,6 +684,7 @@ fn to_list_user_message_history_input(
 
 async fn handle_guild_member_removal(
     state: &AppState,
+    guild_id: &str,
     guild_slug: &str,
     actor_user_id: &str,
     target_user_id: &str,
@@ -689,7 +693,7 @@ async fn handle_guild_member_removal(
     gateway::disconnect_user_from_voice_guild(
         &state.pool,
         state.voice_runtime.as_ref(),
-        guild_slug,
+        guild_id,
         target_user_id,
     )
     .await;
