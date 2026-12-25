@@ -28,6 +28,98 @@ pub struct EmbedUrlCache {
     pub updated_at: String,
 }
 
+pub async fn find_thumbnail_source_for_channel(
+    pool: &DbPool,
+    embed_id: &str,
+    channel_id: &str,
+) -> Result<Option<String>, AppError> {
+    const QUERY: &str = "SELECT embeds.thumbnail_url
+                         FROM message_embeds AS embeds
+                         JOIN messages ON messages.id = embeds.message_id
+                         WHERE embeds.id = $1 AND messages.channel_id = $2
+                           AND messages.deleted_at IS NULL AND embeds.thumbnail_url IS NOT NULL";
+    let source = match pool {
+        DbPool::Postgres(pool) => {
+            sqlx::query_scalar(QUERY)
+                .bind(embed_id)
+                .bind(channel_id)
+                .fetch_optional(pool)
+                .await
+        }
+        DbPool::Sqlite(pool) => {
+            sqlx::query_scalar(QUERY)
+                .bind(embed_id)
+                .bind(channel_id)
+                .fetch_optional(pool)
+                .await
+        }
+    };
+    source.map_err(|err| AppError::Internal(err.to_string()))
+}
+
+pub async fn find_cached_thumbnail(
+    pool: &DbPool,
+    source_url: &str,
+    now: i64,
+) -> Result<Option<(Option<String>, Option<Vec<u8>>)>, AppError> {
+    const QUERY: &str = "SELECT mime_type, image_bytes FROM embed_thumbnail_cache
+                         WHERE source_url = $1 AND (image_bytes IS NOT NULL OR retry_after > $2)";
+    let cached = match pool {
+        DbPool::Postgres(pool) => {
+            sqlx::query_as(QUERY)
+                .bind(source_url)
+                .bind(now)
+                .fetch_optional(pool)
+                .await
+        }
+        DbPool::Sqlite(pool) => {
+            sqlx::query_as(QUERY)
+                .bind(source_url)
+                .bind(now)
+                .fetch_optional(pool)
+                .await
+        }
+    };
+    cached.map_err(|err| AppError::Internal(err.to_string()))
+}
+
+pub async fn cache_thumbnail(
+    pool: &DbPool,
+    source_url: &str,
+    image: Option<(&str, &[u8])>,
+    retry_after: i64,
+) -> Result<(), AppError> {
+    const QUERY: &str =
+        "INSERT INTO embed_thumbnail_cache (source_url, mime_type, image_bytes, retry_after)
+                         VALUES ($1, $2, $3, $4)
+                         ON CONFLICT (source_url) DO UPDATE SET
+                             mime_type = excluded.mime_type,
+                             image_bytes = excluded.image_bytes,
+                             retry_after = excluded.retry_after
+                         WHERE embed_thumbnail_cache.image_bytes IS NULL";
+    let (mime_type, image_bytes) =
+        image.map_or((None, None), |(mime, bytes)| (Some(mime), Some(bytes)));
+    match pool {
+        DbPool::Postgres(pool) => sqlx::query(QUERY)
+            .bind(source_url)
+            .bind(mime_type)
+            .bind(image_bytes)
+            .bind(retry_after)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+        DbPool::Sqlite(pool) => sqlx::query(QUERY)
+            .bind(source_url)
+            .bind(mime_type)
+            .bind(image_bytes)
+            .bind(retry_after)
+            .execute(pool)
+            .await
+            .map(|_| ()),
+    }
+    .map_err(|err| AppError::Internal(err.to_string()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_message_embed(
     pool: &DbPool,

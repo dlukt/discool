@@ -1,5 +1,6 @@
 import { fireEvent, render, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
+import { setSessionToken } from '$lib/api'
 import MessageBubble from './MessageBubble.svelte'
 import type { ChatMessage } from './types'
 
@@ -406,6 +407,46 @@ describe('MessageBubble', () => {
     const firstLink = firstCard.querySelector('a') as HTMLAnchorElement | null
     expect(firstLink?.getAttribute('href')).toBe('https://example.com/post')
     expect(firstLink?.getAttribute('rel')).toContain('noopener')
+    expect(firstCard.querySelector('img')).toBeNull()
     expect(queryByTestId('message-embed-card-message-1-1')).toBeInTheDocument()
+  })
+
+  it('fetches same-origin embed thumbnails with the session token', async () => {
+    const path =
+      '/api/v1/guilds/lobby/channels/general/embed-thumbnails/embed-1'
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response('image', { headers: { 'content-type': 'image/png' } }),
+      )
+    const createObjectURL = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:thumbnail')
+    setSessionToken('preview-session')
+    try {
+      const { findByRole } = render(MessageBubble, {
+        message: makeMessage({
+          embeds: [
+            {
+              id: 'embed-1',
+              url: 'https://example.com/post',
+              domain: 'example.com',
+              title: 'Example Post',
+              description: null,
+              thumbnailUrl: path,
+            },
+          ],
+        }),
+      })
+      const image = await findByRole('img', { name: 'Example Post' })
+      expect(image).toHaveAttribute('src', 'blob:thumbnail')
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(path, {
+        headers: new Headers({ authorization: 'Bearer preview-session' }),
+      })
+    } finally {
+      setSessionToken(null)
+      fetch.mockRestore()
+      createObjectURL.mockRestore()
+    }
   })
 })

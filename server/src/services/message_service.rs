@@ -429,6 +429,21 @@ pub async fn load_message_attachment(
     Ok((bytes, attachment.mime_type, attachment.original_filename))
 }
 
+pub async fn load_embed_thumbnail(
+    pool: &DbPool,
+    user_id: &str,
+    guild_slug: &str,
+    channel_slug: &str,
+    embed_id: &str,
+) -> Result<(Vec<u8>, String), AppError> {
+    let access = load_channel_with_view_access(pool, user_id, guild_slug, channel_slug).await?;
+    let source_url =
+        message_embed::find_thumbnail_source_for_channel(pool, embed_id, &access.channel.id)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    embed_service::load_thumbnail(pool, &source_url).await
+}
+
 pub async fn update_message(
     pool: &DbPool,
     user_id: &str,
@@ -874,14 +889,24 @@ fn to_message_attachment_response(
     }
 }
 
-fn to_message_embed_response(embed: message_embed::MessageEmbed) -> MessageEmbedResponse {
+fn to_message_embed_response(
+    guild_slug: &str,
+    channel_slug: &str,
+    embed: message_embed::MessageEmbed,
+) -> MessageEmbedResponse {
+    let thumbnail_url = embed.thumbnail_url.map(|_| {
+        format!(
+            "/api/v1/guilds/{guild_slug}/channels/{channel_slug}/embed-thumbnails/{}",
+            embed.id
+        )
+    });
     MessageEmbedResponse {
         id: embed.id,
         url: embed.url,
         domain: embed.domain,
         title: embed.title,
         description: embed.description,
-        thumbnail_url: embed.thumbnail_url,
+        thumbnail_url,
     }
 }
 
@@ -977,7 +1002,7 @@ async fn build_message_response(
         }
     }
     .into_iter()
-    .map(to_message_embed_response)
+    .map(|item| to_message_embed_response(&guild.slug, &channel.slug, item))
     .collect();
 
     Ok(MessageResponse {
@@ -1271,22 +1296,8 @@ fn normalize_declared_attachment_mime(value: &str) -> Result<&'static str, AppEr
 }
 
 fn sniff_attachment_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some("image/png");
-    }
-    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.starts_with(b"%PDF-") {
-        return Some("application/pdf");
-    }
-    None
+    file_storage_service::sniff_raster_image_mime(bytes)
+        .or_else(|| bytes.starts_with(b"%PDF-").then_some("application/pdf"))
 }
 
 fn extension_for_attachment_mime(mime: &str) -> &'static str {
