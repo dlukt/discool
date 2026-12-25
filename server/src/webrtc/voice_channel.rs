@@ -1,11 +1,11 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
     sync::Arc,
 };
 
 use dashmap::DashMap;
-use tokio::sync::mpsc;
+use tokio::sync::{RwLock, mpsc};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
     RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionIceEvent,
@@ -109,6 +109,8 @@ pub struct VoiceChannelRef {
 pub struct VoiceRuntime {
     config: VoiceConfig,
     sessions: DashMap<String, VoiceSession>,
+    // A revocation must see any session whose join already passed authorization.
+    pub(crate) session_access: RwLock<()>,
 }
 
 impl VoiceRuntime {
@@ -116,6 +118,7 @@ impl VoiceRuntime {
         Self {
             config,
             sessions: DashMap::new(),
+            session_access: RwLock::new(()),
         }
     }
 
@@ -306,13 +309,28 @@ impl VoiceRuntime {
         by_user.into_values().collect()
     }
 
-    pub fn connections_for_channel(&self, guild_slug: &str, channel_slug: &str) -> Vec<String> {
+    pub fn connections_for_channel(
+        &self,
+        guild_slug: &str,
+        channel_slug: &str,
+    ) -> Vec<(String, String)> {
         self.sessions
             .iter()
             .filter(|session| {
                 session.guild_slug == guild_slug && session.channel_slug == channel_slug
             })
-            .filter_map(|session| connection_id_from_session_key(session.key()).map(str::to_string))
+            .filter_map(|session| {
+                let connection_id = connection_id_from_session_key(session.key())?;
+                Some((connection_id.to_string(), session.user_id.clone()))
+            })
+            .collect()
+    }
+
+    pub fn active_channels_in_guild(&self, guild_slug: &str) -> BTreeSet<String> {
+        self.sessions
+            .iter()
+            .filter(|session| session.guild_slug == guild_slug)
+            .map(|session| session.channel_slug.clone())
             .collect()
     }
 
@@ -341,30 +359,73 @@ impl VoiceRuntime {
         channel_slug: &str,
         user_id: &str,
     ) -> Vec<String> {
-        let keys_and_connections = self
+        self.disconnect_matching_sessions(guild_slug, |session| {
+            session.channel_slug == channel_slug && session.user_id == user_id
+        })
+        .await
+        .remove(channel_slug)
+        .unwrap_or_default()
+    }
+
+    pub async fn disconnect_user_from_guild(
+        &self,
+        guild_slug: &str,
+        user_id: &str,
+    ) -> BTreeMap<String, Vec<String>> {
+        self.disconnect_matching_sessions(guild_slug, |session| session.user_id == user_id)
+            .await
+    }
+
+    pub async fn retain_channel_users(
+        &self,
+        guild_slug: &str,
+        channel_slug: &str,
+        allowed_user_ids: &HashSet<String>,
+    ) -> Vec<String> {
+        self.disconnect_matching_sessions(guild_slug, |session| {
+            session.channel_slug == channel_slug && !allowed_user_ids.contains(&session.user_id)
+        })
+        .await
+        .remove(channel_slug)
+        .unwrap_or_default()
+    }
+
+    async fn disconnect_matching_sessions(
+        &self,
+        guild_slug: &str,
+        matches: impl Fn(&VoiceSession) -> bool,
+    ) -> BTreeMap<String, Vec<String>> {
+        let sessions = self
             .sessions
             .iter()
             .filter_map(|entry| {
                 let value = entry.value();
-                if value.guild_slug != guild_slug
-                    || value.channel_slug != channel_slug
-                    || value.user_id != user_id
-                {
+                if value.guild_slug != guild_slug || !matches(value) {
                     return None;
                 }
-                let key = entry.key().clone();
-                let connection_id = connection_id_from_session_key(&key)?.to_string();
-                Some((key, connection_id))
+                let connection_id = connection_id_from_session_key(entry.key())?.to_string();
+                Some((
+                    entry.key().clone(),
+                    connection_id,
+                    value.channel_slug.clone(),
+                ))
             })
             .collect::<Vec<_>>();
 
-        let mut disconnected_connections = BTreeSet::new();
-        for (key, connection_id) in keys_and_connections {
-            self.close_session_by_key(&key, &connection_id).await;
-            disconnected_connections.insert(connection_id);
+        let mut disconnected_connections = BTreeMap::<_, Vec<_>>::new();
+        for (key, connection_id, channel_slug) in sessions {
+            if self.close_session_by_key(&key, &connection_id).await {
+                disconnected_connections
+                    .entry(channel_slug)
+                    .or_default()
+                    .push(connection_id);
+            }
         }
 
-        disconnected_connections.into_iter().collect()
+        for connections in disconnected_connections.values_mut() {
+            connections.sort_unstable();
+        }
+        disconnected_connections
     }
 
     pub async fn clear_connection(&self, connection_id: &str) {
@@ -415,13 +476,14 @@ impl VoiceRuntime {
         }
     }
 
-    async fn close_session_by_key(&self, key: &str, connection_id: &str) {
+    async fn close_session_by_key(&self, key: &str, connection_id: &str) -> bool {
         let Some((_, session)) = self.sessions.remove(key) else {
-            return;
+            return false;
         };
         if let Err(error) = session.peer_connection.close().await {
             tracing::debug!(%connection_id, %error, "Failed to close voice peer connection");
         }
+        true
     }
 }
 
@@ -871,6 +933,50 @@ mod tests {
             .disconnect_user_from_channel("guild", "voice-a", "user-1")
             .await;
         assert!(repeated_disconnect.is_empty());
+    }
+
+    #[tokio::test]
+    async fn disconnect_user_from_guild_removes_only_that_users_sessions_in_the_guild() {
+        let runtime = runtime_without_stun();
+        for (connection, user, guild, channel) in [
+            ("conn-1", "target", "guild", "voice-a"),
+            ("conn-2", "target", "guild", "voice-b"),
+            ("conn-3", "target", "guild", "voice-a"),
+            ("conn-1", "target", "other-guild", "voice-a"),
+            ("conn-4", "other-user", "guild", "voice-a"),
+        ] {
+            runtime
+                .start_signaling(connection, user, guild, channel)
+                .await
+                .expect("voice signaling should start");
+        }
+
+        assert_eq!(
+            runtime.disconnect_user_from_guild("guild", "target").await,
+            BTreeMap::from([
+                ("voice-a".into(), vec!["conn-1".into(), "conn-3".into()]),
+                ("voice-b".into(), vec!["conn-2".into()]),
+            ])
+        );
+        assert_eq!(
+            runtime.participants_for_channel("guild", "voice-a")[0].user_id,
+            "other-user"
+        );
+        assert!(
+            runtime
+                .participants_for_channel("guild", "voice-b")
+                .is_empty()
+        );
+        assert_eq!(
+            runtime.participants_for_channel("other-guild", "voice-a")[0].user_id,
+            "target"
+        );
+        assert!(
+            runtime
+                .disconnect_user_from_guild("guild", "target")
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]

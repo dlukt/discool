@@ -949,13 +949,17 @@ pub async fn dismiss_report(
     Ok(to_report_queue_item_response(&guild.slug, queue_row))
 }
 
-pub async fn act_on_report(
+pub async fn act_on_report<F>(
     pool: &DbPool,
     attachment_config: &AttachmentConfig,
     actor_user_id: &str,
     guild_slug: &str,
     input: ActOnReportInput,
-) -> Result<ReportQueueItemResponse, AppError> {
+    on_member_removed: impl FnOnce(String, String, &'static str) -> F,
+) -> Result<ReportQueueItemResponse, AppError>
+where
+    F: Future<Output = ()>,
+{
     let actor_user_id = normalize_id(actor_user_id, "actor_user_id")?;
     let guild_slug = normalize_slug(guild_slug, "guild_slug")?;
     let report_id = normalize_id(&input.report_id, "report_id")?;
@@ -1097,6 +1101,14 @@ pub async fn act_on_report(
             return Err(action_error);
         }
     };
+
+    // The moderation action is committed even if the report cannot be finalized.
+    if matches!(
+        action_type,
+        moderation::MODERATION_ACTION_TYPE_KICK | moderation::MODERATION_ACTION_TYPE_BAN
+    ) {
+        on_member_removed(guild.slug.clone(), target_user_id, action_type).await;
+    }
 
     let finalized_at = Utc::now().to_rfc3339();
     let finalized = moderation::update_report_actioned(
@@ -3219,6 +3231,7 @@ mod tests {
                 duration_seconds: None,
                 delete_message_window: None,
             },
+            |_, _, _| async { panic!("no membership removal expected") },
         )
         .await
         .unwrap_err();
@@ -3359,6 +3372,7 @@ mod tests {
                 duration_seconds: Some(60),
                 delete_message_window: None,
             },
+            |_, _, _| async { panic!("no membership removal expected") },
         )
         .await
         .unwrap();

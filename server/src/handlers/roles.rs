@@ -14,6 +14,7 @@ use crate::{
     services::role_service::{
         self, CreateRoleInput, ReorderRolesInput, UpdateMemberRolesInput, UpdateRoleInput,
     },
+    ws::gateway,
 };
 
 #[derive(Debug, Deserialize)]
@@ -115,6 +116,10 @@ pub async fn update_role(
         },
     )
     .await?;
+    if permissions_bitflag.is_some() {
+        gateway::revalidate_voice_permissions(&state.pool, &state.voice_runtime, &guild_slug, None)
+            .await;
+    }
     Ok((StatusCode::OK, Json(json!({ "data": role }))).into_response())
 }
 
@@ -125,6 +130,8 @@ pub async fn delete_role(
 ) -> Result<Response, AppError> {
     let deleted =
         role_service::delete_role(&state.pool, &user.user_id, &guild_slug, &role_id).await?;
+    gateway::revalidate_voice_permissions(&state.pool, &state.voice_runtime, &guild_slug, None)
+        .await;
     Ok((StatusCode::OK, Json(json!({ "data": deleted }))).into_response())
 }
 
@@ -176,5 +183,7 @@ pub async fn update_member_roles(
         UpdateMemberRolesInput { role_ids },
     )
     .await?;
+    gateway::revalidate_voice_permissions(&state.pool, &state.voice_runtime, &guild_slug, None)
+        .await;
     Ok((StatusCode::OK, Json(json!({ "data": member }))).into_response())
 }

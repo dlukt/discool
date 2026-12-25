@@ -18,7 +18,7 @@ use crate::{
         DismissReportInput, ListModerationLogInput, ListReportQueueInput,
         ListUserMessageHistoryInput, ReviewReportInput,
     },
-    ws::{protocol::ServerOp, registry},
+    ws::{gateway, protocol::ServerOp, registry},
 };
 
 #[derive(Debug, Deserialize)]
@@ -142,13 +142,14 @@ pub async fn create_kick(
     let input = to_create_kick_input(req)?;
     let created =
         moderation_service::create_kick(&state.pool, &user.user_id, &guild_slug, input).await?;
-    emit_guild_member_update(
-        &guild_slug,
+    handle_guild_member_removal(
+        &state,
+        &created.guild_slug,
         &created.actor_user_id,
         &created.target_user_id,
         "kick",
-        true,
-    );
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(json!({ "data": created }))).into_response())
 }
 
@@ -164,7 +165,7 @@ pub async fn create_voice_kick(
     let created =
         moderation_service::create_voice_kick(&state.pool, &user.user_id, &guild_slug, input)
             .await?;
-    crate::ws::gateway::disconnect_user_from_voice_channel(
+    gateway::disconnect_user_from_voice_channel(
         &state.pool,
         state.voice_runtime.as_ref(),
         &guild_slug,
@@ -192,13 +193,14 @@ pub async fn create_ban(
         input,
     )
     .await?;
-    emit_guild_member_update(
-        &guild_slug,
+    handle_guild_member_removal(
+        &state,
+        &created.guild_slug,
         &created.actor_user_id,
         &created.target_user_id,
         "ban",
-        true,
-    );
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(json!({ "data": created }))).into_response())
 }
 
@@ -337,26 +339,26 @@ pub async fn act_on_report(
     let Json(req) =
         payload.map_err(|_| AppError::ValidationError("Invalid request body".to_string()))?;
     let input = to_act_on_report_input(report_id, req)?;
-    let action_type = input.action_type.clone();
+    let state_ref = &state;
+    let actor_user_id = &user.user_id;
     let acted = moderation_service::act_on_report(
         &state.pool,
         &state.config.attachments,
         &user.user_id,
         &guild_slug,
         input,
+        |guild_slug, target_user_id, action_type| async move {
+            handle_guild_member_removal(
+                state_ref,
+                &guild_slug,
+                actor_user_id,
+                &target_user_id,
+                action_type,
+            )
+            .await;
+        },
     )
     .await?;
-    if (action_type == "kick" || action_type == "ban")
-        && let Some(target_user_id) = acted.target_user_id.as_deref()
-    {
-        emit_guild_member_update(
-            &guild_slug,
-            &user.user_id,
-            target_user_id,
-            &action_type,
-            true,
-        );
-    }
     Ok((StatusCode::OK, Json(json!({ "data": acted }))).into_response())
 }
 
@@ -675,6 +677,23 @@ fn to_list_user_message_history_input(
         from: query.from,
         to: query.to,
     })
+}
+
+async fn handle_guild_member_removal(
+    state: &AppState,
+    guild_slug: &str,
+    actor_user_id: &str,
+    target_user_id: &str,
+    action_type: &str,
+) {
+    gateway::disconnect_user_from_voice_guild(
+        &state.pool,
+        state.voice_runtime.as_ref(),
+        guild_slug,
+        target_user_id,
+    )
+    .await;
+    emit_guild_member_update(guild_slug, actor_user_id, target_user_id, action_type, true);
 }
 
 fn emit_guild_member_update(
