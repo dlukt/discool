@@ -46,6 +46,7 @@ const { guildState, memberDataByGuild, presenceStatuses, identityState } =
 
     const guildState = {
       loadGuilds: vi.fn(async () => []),
+      can: vi.fn<(slug: string, permission: string) => boolean>(),
       loadMembers: vi.fn(
         async (guildSlug: string) => memberDataByGuild[guildSlug] ?? emptyData,
       ),
@@ -408,6 +409,9 @@ describe('MemberList', () => {
       user: { id: 'user-viewer' },
     }
     guildState.loadGuilds.mockClear()
+    guildState.can.mockImplementation((_slug, permission) =>
+      ['KICK_MEMBERS', 'MANAGE_MESSAGES', 'MUTE_MEMBERS'].includes(permission),
+    )
     moderationApi.createUserReport.mockClear()
     moderationApi.createMute.mockClear()
     moderationApi.createKick.mockClear()
@@ -627,13 +631,13 @@ describe('MemberList', () => {
   })
 
   it('shows moderation-log panel tab only when VIEW_MOD_LOG is available', async () => {
-    memberDataByGuild.lobby.roles = memberDataByGuild.lobby.roles.map((role) =>
-      role.id === 'role-manager'
-        ? {
-            ...role,
-            permissionsBitflag: role.permissionsBitflag | (1 << 8), // VIEW_MOD_LOG
-          }
-        : role,
+    guildState.can.mockImplementation((_slug, permission) =>
+      [
+        'KICK_MEMBERS',
+        'MANAGE_MESSAGES',
+        'MUTE_MEMBERS',
+        'VIEW_MOD_LOG',
+      ].includes(permission),
     )
 
     const { getByTestId } = render(MemberList, {
@@ -659,13 +663,13 @@ describe('MemberList', () => {
   })
 
   it('loads report queue panel from moderation tabs', async () => {
-    memberDataByGuild.lobby.roles = memberDataByGuild.lobby.roles.map((role) =>
-      role.id === 'role-manager'
-        ? {
-            ...role,
-            permissionsBitflag: role.permissionsBitflag | (1 << 8), // VIEW_MOD_LOG
-          }
-        : role,
+    guildState.can.mockImplementation((_slug, permission) =>
+      [
+        'KICK_MEMBERS',
+        'MANAGE_MESSAGES',
+        'MUTE_MEMBERS',
+        'VIEW_MOD_LOG',
+      ].includes(permission),
     )
 
     const { getByTestId } = render(MemberList, {
@@ -735,13 +739,13 @@ describe('MemberList', () => {
   })
 
   it('submits ban with required reason and delete window mapping', async () => {
-    memberDataByGuild.lobby.roles = memberDataByGuild.lobby.roles.map((role) =>
-      role.id === 'role-manager'
-        ? {
-            ...role,
-            permissionsBitflag: role.permissionsBitflag | (1 << 3), // BAN_MEMBERS
-          }
-        : role,
+    guildState.can.mockImplementation((_slug, permission) =>
+      [
+        'KICK_MEMBERS',
+        'MANAGE_MESSAGES',
+        'MUTE_MEMBERS',
+        'BAN_MEMBERS',
+      ].includes(permission),
     )
 
     const { getByTestId, getByRole, getByText } = render(MemberList, {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Guild } from './types'
 
 const { envelopeListeners, listGuildsApi } = vi.hoisted(() => {
   const envelopeListeners = new Set<(envelope: unknown) => void>()
@@ -25,6 +26,10 @@ vi.mock('$lib/features/identity/navigationState', () => ({
   saveGuildOrder: vi.fn(),
 }))
 
+vi.mock('$lib/features/identity/identityStore.svelte', () => ({
+  identityState: { session: { user: { id: 'member' } } },
+}))
+
 vi.mock('./guildApi', () => ({
   createGuild: vi.fn(),
   createRole: vi.fn(),
@@ -41,7 +46,114 @@ vi.mock('./guildApi', () => ({
   uploadGuildIcon: vi.fn(),
 }))
 
+import { updateGuild, uploadGuildIcon } from './guildApi'
 import { guildState } from './guildStore.svelte'
+
+const guild: Guild = {
+  id: 'guild-1',
+  slug: 'lobby',
+  name: 'Lobby',
+  defaultChannelSlug: 'general',
+  createdAt: '2026-03-01T00:00:00.000Z',
+  isOwner: false,
+}
+
+describe('guildState guild management', () => {
+  beforeEach(() => {
+    guildState.clear()
+    guildState.guilds = [guild]
+  })
+
+  it('uses the owner bypass before member roles load', () => {
+    guildState.guilds = [{ ...guild, isOwner: true }]
+
+    expect(guildState.can('lobby', 'MANAGE_GUILD')).toBe(true)
+    expect(guildState.can('lobby', 'MANAGE_INVITES')).toBe(true)
+  })
+
+  it('checks the default and assigned roles for the current member only', () => {
+    const role = {
+      id: 'everyone',
+      name: '@everyone',
+      color: '#99aab5',
+      position: 2,
+      permissionsBitflag: 1 << 9, // ATTACH_FILES
+      isDefault: true,
+      isSystem: true,
+      canEdit: false,
+      canDelete: false,
+      createdAt: guild.createdAt,
+    }
+    const roles = [
+      role,
+      {
+        ...role,
+        id: 'guild-manager',
+        isDefault: false,
+        name: 'Guild manager',
+        permissionsBitflag: 1 << 5,
+      },
+      {
+        ...role,
+        id: 'invite-manager',
+        isDefault: false,
+        name: 'Invite manager',
+        permissionsBitflag: 1 << 6,
+      },
+      {
+        ...role,
+        id: 'moderator',
+        isDefault: false,
+        name: 'Moderator',
+        permissionsBitflag: 1 << 3,
+      },
+    ]
+    const data = {
+      members: [],
+      roles,
+      assignableRoleIds: [],
+      canManageRoles: false,
+    }
+    guildState.memberRoleDataByGuild.lobby = data
+    expect(guildState.can('lobby', 'ATTACH_FILES')).toBe(false)
+
+    guildState.memberRoleDataByGuild.lobby = {
+      ...data,
+      members: [
+        {
+          userId: 'member',
+          username: 'member',
+          displayName: 'Member',
+          presenceStatus: 'offline',
+          highestRoleColor: '#99aab5',
+          roleIds: ['guild-manager', 'invite-manager', 'missing-role'],
+          isOwner: false,
+          canAssignRoles: false,
+        },
+      ],
+    }
+
+    expect(guildState.can('lobby', 'ATTACH_FILES')).toBe(true)
+    expect(guildState.can('lobby', 'MANAGE_GUILD')).toBe(true)
+    expect(guildState.can('lobby', 'MANAGE_INVITES')).toBe(true)
+    expect(guildState.can('lobby', 'BAN_MEMBERS')).toBe(false)
+    expect(guildState.can('other-guild', 'MANAGE_INVITES')).toBe(false)
+  })
+
+  it('uploads the icon using the new slug when a profile edit renames the guild', async () => {
+    const renamedGuild = { ...guild, name: 'New Lobby', slug: 'new-lobby' }
+    const updatedGuild = { ...renamedGuild, iconUrl: '/guilds/new-lobby/icon' }
+    const icon = new File(['image'], 'icon.png', { type: 'image/png' })
+    vi.mocked(updateGuild).mockResolvedValue(renamedGuild)
+    vi.mocked(uploadGuildIcon).mockResolvedValue(updatedGuild)
+
+    await expect(
+      guildState.updateGuild('lobby', { name: 'New Lobby' }, icon),
+    ).resolves.toEqual(updatedGuild)
+    expect(uploadGuildIcon).toHaveBeenCalledWith('new-lobby', icon)
+    expect(guildState.guilds).toEqual([updatedGuild])
+  })
+})
 
 function emitEnvelope(envelope: unknown): void {
   for (const listener of envelopeListeners) {

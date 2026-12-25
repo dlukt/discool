@@ -245,6 +245,7 @@ const {
 
   const guildState = {
     bySlug: vi.fn(() => ({ isOwner: true })),
+    can: vi.fn<(slug: string, permission: string) => boolean>(),
     memberByUserId: vi.fn(() => ({ highestRoleColor: '#3366ff' })),
     memberRoleDataForGuild: vi.fn(() => ({
       members: [] as Array<Record<string, unknown>>,
@@ -488,7 +489,8 @@ describe('MessageArea', () => {
     guildState.memberByUserId.mockClear()
     guildState.memberRoleDataForGuild.mockClear()
     guildState.loadMembers.mockClear()
-    guildState.bySlug.mockClear()
+    guildState.bySlug.mockReset()
+    guildState.can.mockReset().mockReturnValue(true)
     muteStatusState.statusForGuild.mockClear()
     muteStatusState.refresh.mockClear()
     moderationApi.createMessageDelete.mockClear()
@@ -1201,24 +1203,7 @@ describe('MessageArea', () => {
 
   it('shows standardized permission copy for blocked attachment sends', async () => {
     guildState.bySlug.mockReturnValue({ isOwner: false })
-    guildState.memberRoleDataForGuild.mockReturnValue({
-      members: [
-        {
-          userId: 'user-1',
-          username: 'alice',
-          displayName: 'Alice',
-          avatarColor: '#3366ff',
-          presenceStatus: 'online',
-          highestRoleColor: '#3366ff',
-          roleIds: [],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [{ id: 'role-default', permissionsBitflag: 0, isDefault: true }],
-      assignableRoleIds: [],
-      canManageRoles: false,
-    })
+    guildState.can.mockReturnValue(false)
 
     const { getByTestId } = render(MessageArea, {
       mode: 'channel',
@@ -1275,6 +1260,7 @@ describe('MessageArea', () => {
     seedChannelMessages('lobby:general', 1)
     messageState.version += 1
     guildState.bySlug.mockReturnValue({ isOwner: false })
+    guildState.can.mockReturnValue(false)
 
     const { getByTestId, getByRole, queryByRole } = render(MessageArea, {
       mode: 'channel',
@@ -1320,38 +1306,9 @@ describe('MessageArea', () => {
     messageState.version += 1
 
     guildState.bySlug.mockReturnValue({ isOwner: false })
-    guildState.memberRoleDataForGuild.mockReturnValue({
-      members: [
-        {
-          userId: 'user-1',
-          username: 'alice',
-          displayName: 'Alice',
-          avatarColor: '#3366ff',
-          presenceStatus: 'online',
-          highestRoleColor: '#3366ff',
-          roleIds: ['role-mod'],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-        {
-          userId: 'user-2',
-          username: 'bob',
-          displayName: 'Bob',
-          avatarColor: '#99aab5',
-          presenceStatus: 'online',
-          highestRoleColor: '#99aab5',
-          roleIds: [],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [
-        { id: 'role-mod', permissionsBitflag: 1 << 11, isDefault: false },
-        { id: 'role-default', permissionsBitflag: 0, isDefault: true },
-      ],
-      assignableRoleIds: [],
-      canManageRoles: false,
-    })
+    guildState.can.mockImplementation(
+      (_slug, permission) => permission === 'MANAGE_MESSAGES',
+    )
 
     const { getByTestId, getByRole } = render(MessageArea, {
       mode: 'channel',

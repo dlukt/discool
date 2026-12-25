@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { guildState } = vi.hoisted(() => {
   const guildState = {
     bySlug: vi.fn(),
+    can: vi.fn<(slug: string, permission: string) => boolean>(),
     updateGuild: vi.fn(),
     loadRoles: vi.fn(),
     rolesForGuild: vi.fn(),
@@ -139,6 +140,9 @@ describe('GuildSettings', () => {
     vi.clearAllMocks()
     guildState.bySlug.mockImplementation((slug: string) =>
       slug === 'makers-hub' ? ownerGuild() : null,
+    )
+    guildState.can.mockImplementation((slug) =>
+      Boolean(guildState.bySlug(slug)?.isOwner),
     )
     guildState.updateGuild.mockResolvedValue(ownerGuild())
     guildState.loadRoles.mockResolvedValue(ownerRoles())
@@ -380,11 +384,18 @@ describe('GuildSettings', () => {
   })
 
   it('renders ban list and supports unban flow', async () => {
+    guildState.bySlug.mockReturnValue({ ...ownerGuild(), isOwner: false })
+    guildState.can.mockImplementation(
+      (_slug, permission) => permission === 'BAN_MEMBERS',
+    )
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const { getByText, getByLabelText } = render(GuildSettings, {
-      open: true,
-      guildSlug: 'makers-hub',
-    })
+    const { getByText, getByLabelText, queryByLabelText, queryByRole } = render(
+      GuildSettings,
+      {
+        open: true,
+        guildSlug: 'makers-hub',
+      },
+    )
 
     await waitFor(() => {
       expect(guildState.loadBans).toHaveBeenCalledWith('makers-hub')
@@ -392,6 +403,10 @@ describe('GuildSettings', () => {
 
     expect(getByText('Target User')).toBeInTheDocument()
     expect(getByText('Reason: repeat abuse')).toBeInTheDocument()
+    expect(queryByLabelText('Guild name')).toBeNull()
+    expect(queryByRole('heading', { name: 'Roles' })).toBeNull()
+    expect(queryByRole('button', { name: 'Delete guild' })).toBeNull()
+    expect(guildState.loadRoles).not.toHaveBeenCalled()
 
     await fireEvent.click(getByLabelText('Unban user target-user'))
 
@@ -469,7 +484,40 @@ describe('GuildSettings', () => {
     expect(roleOrder(container)).toEqual(initialOrder)
   })
 
-  it('shows owner-only guardrail for non-owners', () => {
+  it('saves delegated profile edits and hides other settings sections', async () => {
+    const guild = { ...ownerGuild(), isOwner: false }
+    guildState.bySlug.mockReturnValue(guild)
+    guildState.can.mockImplementation(
+      (_slug, permission) => permission === 'MANAGE_GUILD',
+    )
+    guildState.updateGuild.mockResolvedValue({
+      ...guild,
+      description: 'Updated',
+    })
+    const { getByLabelText, getByRole, findByText, queryByRole } = render(
+      GuildSettings,
+      { open: true, guildSlug: 'makers-hub' },
+    )
+
+    await fireEvent.input(getByLabelText('Description'), {
+      target: { value: 'Updated' },
+    })
+    await fireEvent.click(getByRole('button', { name: 'Save Guild' }))
+
+    expect(await findByText('Guild settings saved.')).toBeInTheDocument()
+    expect(guildState.updateGuild).toHaveBeenCalledWith(
+      'makers-hub',
+      { name: guild.name, description: 'Updated' },
+      null,
+    )
+    expect(queryByRole('heading', { name: 'Roles' })).toBeNull()
+    expect(queryByRole('heading', { name: 'Ban list' })).toBeNull()
+    expect(queryByRole('button', { name: 'Delete guild' })).toBeNull()
+    expect(guildState.loadRoles).not.toHaveBeenCalled()
+    expect(guildState.loadBans).not.toHaveBeenCalled()
+  })
+
+  it('denies access to members without a settings permission', () => {
     guildState.bySlug.mockReturnValue({
       ...ownerGuild(),
       isOwner: false,
@@ -480,7 +528,7 @@ describe('GuildSettings', () => {
     })
 
     expect(
-      getByText('Only guild owners can edit guild settings.'),
+      getByText(/You need the Manage guild or Ban members permission/),
     ).toBeInTheDocument()
     expect(
       queryByRole('button', { name: 'Save Guild' }),

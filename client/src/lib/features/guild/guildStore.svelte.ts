@@ -1,3 +1,4 @@
+import { identityState } from '$lib/features/identity/identityStore.svelte'
 import {
   getGuildOrder,
   saveGuildOrder,
@@ -21,6 +22,11 @@ import {
   updateRole as updateRoleApi,
   uploadGuildIcon as uploadGuildIconApi,
 } from './guildApi'
+import {
+  GUILD_PERMISSION_CATALOG,
+  type GuildPermissionKey,
+  hasGuildPermission,
+} from './permissions'
 import type {
   CreateGuildInput,
   CreateGuildRoleInput,
@@ -153,6 +159,30 @@ export const guildState = $state({
   loaded: false,
   error: null as string | null,
 
+  can: (guildSlug: string, permission: GuildPermissionKey): boolean => {
+    const userId = identityState.session?.user.id
+    if (!userId || !guildSlug) return false
+    if (guildState.bySlug(guildSlug)?.isOwner) return true
+
+    const data = guildState.memberRoleDataByGuild[guildSlug]
+    const member = guildState.memberByUserId(guildSlug, userId)
+    if (!data || !member) return false
+    if (member.isOwner) return true
+
+    const definition = GUILD_PERMISSION_CATALOG.find(
+      (entry) => entry.key === permission,
+    )
+    if (!definition) return false
+
+    return data.roles.some(
+      (role) =>
+        (role.isDefault ||
+          role.name === '@everyone' ||
+          member.roleIds.includes(role.id)) &&
+        hasGuildPermission(role.permissionsBitflag, definition),
+    )
+  },
+
   loadGuilds: async (force = false): Promise<Guild[]> => {
     if (guildState.loading) return guildState.guilds
     if (guildState.loaded && !force) return guildState.guilds
@@ -215,7 +245,7 @@ export const guildState = $state({
     try {
       let updated = await updateGuildApi(guildSlug, input)
       if (iconFile) {
-        updated = await uploadGuildIconApi(guildSlug, iconFile)
+        updated = await uploadGuildIconApi(updated.slug, iconFile)
         invalidateMedia(updated.iconUrl)
       }
       upsertGuild(updated)

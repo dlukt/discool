@@ -10,10 +10,6 @@ import Modal from '$lib/components/Modal.svelte'
 import { channelState } from '$lib/features/channel/channelStore.svelte'
 import { dmState } from '$lib/features/dm/dmStore.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
-import {
-  GUILD_PERMISSION_CATALOG,
-  hasGuildPermission,
-} from '$lib/features/guild/permissions'
 import { blockState } from '$lib/features/identity/blockStore.svelte'
 import { identityState } from '$lib/features/identity/identityStore.svelte'
 import ProfileSettingsView from '$lib/features/identity/ProfileSettingsView.svelte'
@@ -383,42 +379,10 @@ let currentSessionUser = $derived(identityState.session?.user ?? null)
 let activeGuildRecord = $derived(
   isChannelMode ? guildState.bySlug(activeGuild) : null,
 )
-const attachFilesPermission = GUILD_PERMISSION_CATALOG.find(
-  (permission) => permission.key === 'ATTACH_FILES',
-)
-const manageMessagesPermission = GUILD_PERMISSION_CATALOG.find(
-  (permission) => permission.key === 'MANAGE_MESSAGES',
-)
-let memberRoleData = $derived(
-  isChannelMode
-    ? guildState.memberRoleDataForGuild(activeGuild)
-    : {
-        members: [],
-        roles: [],
-        assignableRoleIds: [],
-        canManageRoles: false,
-      },
-)
 let currentMember = $derived(
-  currentSessionUser
-    ? (memberRoleData.members.find(
-        (member) => member.userId === currentSessionUser.id,
-      ) ?? null)
+  isChannelMode && currentSessionUser
+    ? guildState.memberByUserId(activeGuild, currentSessionUser.id)
     : null,
-)
-let rolePermissionMaskById = $derived(
-  new Map(
-    memberRoleData.roles.map((role) => [role.id, role.permissionsBitflag]),
-  ),
-)
-let defaultRolePermissionsBitflag = $derived(
-  memberRoleData.roles.find((role) => role.isDefault)?.permissionsBitflag ?? 0,
-)
-let currentMemberPermissionsBitflag = $derived(
-  (currentMember?.roleIds ?? []).reduce(
-    (mask, roleId) => mask | (rolePermissionMaskById.get(roleId) ?? 0),
-    defaultRolePermissionsBitflag,
-  ),
 )
 let activeMuteStatus = $derived(
   isChannelMode ? muteStatusState.statusForGuild(activeGuild) : null,
@@ -428,23 +392,10 @@ let muteStatusMessage = $derived(
   isChannelMode ? buildMuteStatusMessage(activeMuteStatus) : null,
 )
 let canAttachFiles = $derived(
-  isChannelMode &&
-    !isMuted &&
-    (Boolean(activeGuildRecord?.isOwner) ||
-      (attachFilesPermission !== undefined &&
-        hasGuildPermission(
-          currentMemberPermissionsBitflag,
-          attachFilesPermission,
-        ))),
+  isChannelMode && !isMuted && guildState.can(activeGuild, 'ATTACH_FILES'),
 )
 let canModerateMessages = $derived(
-  isChannelMode &&
-    (Boolean(activeGuildRecord?.isOwner) ||
-      (manageMessagesPermission !== undefined &&
-        hasGuildPermission(
-          currentMemberPermissionsBitflag,
-          manageMessagesPermission,
-        ))),
+  isChannelMode && guildState.can(activeGuild, 'MANAGE_MESSAGES'),
 )
 let currentRoleColor = $derived(
   isChannelMode
@@ -510,10 +461,12 @@ let typingUserDisplayNames = $derived.by(() => {
   )
   if (typingUserIds.length === 0) return []
   const memberNameById = new Map(
-    memberRoleData.members.map((member) => [
-      member.userId,
-      member.displayName || member.username,
-    ]),
+    guildState
+      .memberRoleDataForGuild(activeGuild)
+      .members.map((member) => [
+        member.userId,
+        member.displayName || member.username,
+      ]),
   )
   return typingUserIds.map((userId) => memberNameById.get(userId) ?? 'Someone')
 })

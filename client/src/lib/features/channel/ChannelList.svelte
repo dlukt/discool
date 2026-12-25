@@ -10,11 +10,7 @@ import Icon from '$lib/components/Icon.svelte'
 import Modal from '$lib/components/Modal.svelte'
 import Popover from '$lib/components/Popover.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
-import {
-  GUILD_PERMISSION_CATALOG,
-  hasGuildPermission,
-} from '$lib/features/guild/permissions'
-import { identityState } from '$lib/features/identity/identityStore.svelte'
+import { GUILD_PERMISSION_CATALOG } from '$lib/features/guild/permissions'
 import { voiceState } from '$lib/features/voice/voiceStore.svelte'
 import { routerLink } from '$lib/routerLink'
 
@@ -64,42 +60,17 @@ let { activeGuild, activeChannel, onInvitePeople, onOpenGuildSettings }: Props =
 
 let guild = $derived(guildState.bySlug(activeGuild))
 let guildLabel = $derived(guild?.name ?? activeGuild)
-const manageChannelsPermission = GUILD_PERMISSION_CATALOG.find(
-  (permission) => permission.key === 'MANAGE_CHANNELS',
+let canManageChannels = $derived(guildState.can(activeGuild, 'MANAGE_CHANNELS'))
+let canManageInvites = $derived(guildState.can(activeGuild, 'MANAGE_INVITES'))
+let canOpenGuildSettings = $derived(
+  guildState.can(activeGuild, 'MANAGE_GUILD') ||
+    guildState.can(activeGuild, 'BAN_MEMBERS'),
 )
-let memberRoleData = $derived(guildState.memberRoleDataForGuild(activeGuild))
-let currentUserId = $derived(identityState.session?.user.id ?? null)
-let currentMember = $derived(
-  currentUserId
-    ? (memberRoleData.members.find(
-        (member) => member.userId === currentUserId,
-      ) ?? null)
-    : null,
+let hasGuildMenu = $derived(
+  canManageChannels ||
+    (canManageInvites && Boolean(onInvitePeople)) ||
+    (canOpenGuildSettings && Boolean(onOpenGuildSettings)),
 )
-let rolePermissionMaskById = $derived(
-  new Map(
-    memberRoleData.roles.map((role) => [role.id, role.permissionsBitflag]),
-  ),
-)
-let defaultRolePermissionsBitflag = $derived(
-  memberRoleData.roles.find((role) => role.isDefault)?.permissionsBitflag ?? 0,
-)
-let currentMemberPermissionsBitflag = $derived(
-  (currentMember?.roleIds ?? []).reduce(
-    (mask, roleId) => mask | (rolePermissionMaskById.get(roleId) ?? 0),
-    defaultRolePermissionsBitflag,
-  ),
-)
-let canManageChannels = $derived(
-  Boolean(guild?.isOwner) ||
-    (manageChannelsPermission !== undefined &&
-      hasGuildPermission(
-        currentMemberPermissionsBitflag,
-        manageChannelsPermission,
-      )),
-)
-let isOwner = $derived(Boolean(guild?.isOwner))
-let hasGuildMenu = $derived(isOwner || canManageChannels)
 let channels = $derived(channelState.channels)
 let categories = $derived(channelState.categories)
 let loadingChannels = $derived(
@@ -213,7 +184,7 @@ $effect(() => {
   // until the guild is cached, or forever if the guild 404s.
   untrack(() =>
     guildState.loadMembers(activeGuild).catch(() => {
-      // Member role data is loaded opportunistically for channel permission gating.
+      // Guild actions become available once member permissions are loaded.
     }),
   )
 })
@@ -1124,7 +1095,7 @@ function handleCategoryHeaderKeydown(
         {guildLabel}
       </h2>
     {/if}
-    {#if isOwner && onInvitePeople}
+    {#if canManageInvites && onInvitePeople}
       <button
         type="button"
         class="icon-btn ml-auto"
@@ -1230,7 +1201,7 @@ function handleCategoryHeaderKeydown(
   </div>
 </section>
 
-{#if guildMenuAnchor}
+{#if hasGuildMenu && guildMenuAnchor}
   <Popover
     x={guildMenuAnchor.x}
     y={guildMenuAnchor.y}
@@ -1238,7 +1209,7 @@ function handleCategoryHeaderKeydown(
     class="w-56 p-2"
     onclose={closeGuildMenu}
   >
-    {#if isOwner && onInvitePeople}
+    {#if canManageInvites && onInvitePeople}
       <button
         type="button"
         role="menuitem"
@@ -1248,7 +1219,7 @@ function handleCategoryHeaderKeydown(
         Invite people <Icon name="userPlus" class="size-4.5" />
       </button>
     {/if}
-    {#if isOwner && onOpenGuildSettings}
+    {#if canOpenGuildSettings && onOpenGuildSettings}
       <button
         type="button"
         role="menuitem"
