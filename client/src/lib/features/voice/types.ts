@@ -20,6 +20,7 @@ export type VoiceConnectionStateWire = {
   guild_slug?: string
   channel_slug?: string
   state?: VoiceConnectionStatus
+  reason?: string
 }
 
 export type VoiceParticipantWire = {

@@ -226,23 +226,6 @@ pub fn broadcast_global<T: Serialize>(op: ServerOp, payload: &T) {
     }
 }
 
-pub fn broadcast_to_guild<T: Serialize>(guild_slug: &str, op: ServerOp, payload: &T) {
-    let targets: Vec<String> = registry()
-        .connections
-        .iter()
-        .filter_map(|entry| {
-            if lock_read(&entry.guild_subscriptions).contains(guild_slug) {
-                Some(entry.key().clone())
-            } else {
-                None
-            }
-        })
-        .collect();
-    for connection_id in targets {
-        send_event(&connection_id, op, payload);
-    }
-}
-
 pub fn guild_connection_targets(guild_slug: &str) -> Vec<ChannelConnectionTarget> {
     registry()
         .connections

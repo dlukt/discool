@@ -54,6 +54,7 @@ vi.mock('./participantVolumeStore.svelte', () => ({
 import {
   VOICE_CONNECTION_LOST_MESSAGE,
   VOICE_FAILED_MESSAGE,
+  VOICE_KICKED_MESSAGE,
   VOICE_RECONNECTING_MESSAGE,
   VOICE_RETRY_MESSAGE,
   voiceState,
@@ -75,7 +76,7 @@ async function flushMicrotasks(iterations = 4): Promise<void> {
 describe('voiceState', () => {
   beforeEach(async () => {
     vi.useFakeTimers()
-    voiceState.clearActiveChannel()
+    voiceState.disconnect()
     wsSend.mockReset()
     wsSend.mockReturnValue(true)
     toastState.show.mockReset()
@@ -124,6 +125,63 @@ describe('voiceState', () => {
     expect(voiceState.activeChannelSlug).toBe('voice-b')
     expect(voiceState.status).toBe('connecting')
   })
+
+  it.each([
+    ['muted', () => voiceState.toggleMute(), false],
+    ['deafened', () => voiceState.toggleDeafen(), true],
+  ])('stays %s when switching channels', (_name, toggle, isDeafened) => {
+    const setMuted = vi.spyOn(VoiceWebRtcClient.prototype, 'setMuted')
+    const setDeafened = vi.spyOn(VoiceWebRtcClient.prototype, 'setDeafened')
+    voiceState.activateVoiceChannel('lobby', 'voice-a')
+    voiceState.status = 'connected'
+    toggle()
+
+    voiceState.activateVoiceChannel('lobby', 'voice-b')
+
+    expect(voiceState.isMuted).toBe(true)
+    expect(voiceState.isDeafened).toBe(isDeafened)
+    // The client holds on to these for the microphone it opens next.
+    expect(setMuted).not.toHaveBeenCalledWith(false)
+    if (isDeafened) expect(setDeafened).not.toHaveBeenCalledWith(false)
+
+    // A new call starts out unmuted, as before.
+    voiceState.disconnect()
+    expect(voiceState.isMuted).toBe(false)
+    expect(voiceState.isDeafened).toBe(false)
+    setMuted.mockRestore()
+    setDeafened.mockRestore()
+  })
+
+  it.each([
+    ['switching', () => voiceState.activateVoiceChannel('lobby', 'voice-b')],
+    ['hanging up', () => voiceState.disconnect()],
+  ])(
+    'sends nothing for the old channel after leaving it by %s while talking',
+    (_name, leave) => {
+      // Closing the microphone reports the end of speech.
+      const close = vi
+        .spyOn(VoiceWebRtcClient.prototype, 'close')
+        .mockImplementation(function (this: VoiceWebRtcClient) {
+          const client = this as unknown as {
+            speakingStateListener: (isSpeaking: boolean) => void
+          }
+          client.speakingStateListener(false)
+        })
+      voiceState.activateVoiceChannel('lobby', 'voice-a')
+      voiceState.status = 'connected'
+      voiceState.isSpeaking = true
+      wsSend.mockClear()
+
+      leave()
+      close.mockRestore()
+
+      const sentForOldChannel = wsSend.mock.calls
+        .filter(([, payload]) => payload?.channel_slug === 'voice-a')
+        .map(([op]) => op)
+      expect(sentForOldChannel.at(-1)).toBe('c_voice_leave')
+      expect(voiceState.isSpeaking).toBe(false)
+    },
+  )
 
   it('is idempotent for repeated activation of the current active voice channel', () => {
     voiceState.activateVoiceChannel('lobby', 'voice-room')
@@ -346,6 +404,60 @@ describe('voiceState', () => {
       variant: 'error',
       message: VOICE_FAILED_MESSAGE,
     })
+    expect(voiceState.isInCall()).toBe(false)
+    expect(wsSend).toHaveBeenLastCalledWith('c_voice_leave', {
+      guild_slug: 'lobby',
+      channel_slug: 'voice-room',
+    })
+
+    // The server's answer to that leave must not hide the failure.
+    emitEnvelope({
+      op: 'voice_connection_state',
+      d: {
+        guild_slug: 'lobby',
+        channel_slug: 'voice-room',
+        state: 'disconnected',
+      },
+    })
+    expect(voiceState.status).toBe('failed')
+
+    voiceState.activateVoiceChannel('lobby', 'voice-room')
+    expect(voiceState.status).toBe('connecting')
+    expect(voiceState.isInCall()).toBe(true)
+  })
+
+  it('leaves for good when kicked, also while reconnecting', () => {
+    const kick = {
+      op: 'voice_connection_state',
+      d: {
+        guild_slug: 'lobby',
+        channel_slug: 'voice-room',
+        state: 'disconnected',
+        reason: 'kicked',
+      },
+    }
+
+    voiceState.activateVoiceChannel('lobby', 'voice-room')
+    voiceState.status = 'connected'
+    wsSend.mockClear()
+    emitEnvelope(kick)
+    expect(voiceState.isInCall()).toBe(false)
+    expect(voiceState.status).toBe('idle')
+    expect(toastState.show).toHaveBeenCalledWith({
+      variant: 'error',
+      message: VOICE_KICKED_MESSAGE,
+    })
+
+    // The closed peer connection can be noticed before the kick arrives.
+    voiceState.activateVoiceChannel('lobby', 'voice-room')
+    voiceState.status = 'connected'
+    emitEnvelope({ ...kick, d: { ...kick.d, reason: undefined } })
+    expect(voiceState.status).toBe('retrying')
+    wsSend.mockClear()
+    emitEnvelope(kick)
+    vi.advanceTimersByTime(60_000)
+    expect(voiceState.isInCall()).toBe(false)
+    expect(wsSend.mock.calls.map(([op]) => op)).toEqual(['c_voice_leave'])
   })
 
   it('applies the offer SDP with its final line break intact', () => {

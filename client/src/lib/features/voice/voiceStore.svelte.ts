@@ -28,6 +28,7 @@ export const VOICE_FAILED_MESSAGE =
   'Voice connection failed. Check your network.'
 export const VOICE_RECONNECTING_MESSAGE = 'Reconnecting...'
 export const VOICE_CONNECTION_LOST_MESSAGE = 'Connection lost'
+export const VOICE_KICKED_MESSAGE = 'You were removed from the voice channel.'
 
 const JOIN_TIMEOUT_MS = 2_000
 const RETRY_INITIAL_MS = 400
@@ -290,7 +291,7 @@ function resetControlState(): void {
   voiceClient.setDeafened(false)
 }
 
-function clearActiveChannelState(sendLeave = true): void {
+function leaveCall(): void {
   if (
     voiceState.activeGuildSlug === null &&
     voiceState.activeChannelSlug === null &&
@@ -311,13 +312,12 @@ function clearActiveChannelState(sendLeave = true): void {
   const context = activeContext()
   clearRetryTimer()
   clearJoinTimeoutTimer()
-  if (sendLeave && context) {
-    sendLeaveSignal(context)
-  }
+  // Before leaving: this can still send an update for the channel.
+  voiceClient.close()
   if (context) {
+    sendLeaveSignal(context)
     removeChannelSnapshot(context)
   }
-  voiceClient.close()
   voiceState.activeGuildSlug = null
   voiceState.activeChannelSlug = null
   voiceState.attempt = 0
@@ -344,7 +344,7 @@ function applyReconnectStatus(context: VoiceJoinContext): boolean {
   if (!matchesActiveContext(context)) return false
   const elapsed = reconnectElapsedMs()
   if (elapsed >= RECONNECT_TERMINAL_TIMEOUT_MS) {
-    clearActiveChannelState(false)
+    leaveCall()
     return false
   }
   if (elapsed >= RECONNECT_FAST_RECOVERY_MS) {
@@ -389,6 +389,8 @@ function markFailed(context: VoiceJoinContext): void {
   voiceState.reconnectStartedAt = null
   voiceState.reconnectLeaveSent = false
   voiceClient.close()
+  // The server may still count us in from the last attempt.
+  sendLeaveSignal(context)
   setStatus('failed', VOICE_FAILED_MESSAGE)
   toastState.show({ variant: 'error', message: VOICE_FAILED_MESSAGE })
 }
@@ -646,15 +648,16 @@ function handleVoiceConnectionState(payload: VoiceConnectionStateWire): void {
     return
   }
   if (state === 'disconnected') {
-    removeChannelSnapshot(context)
-    if (voiceState.reconnectStartedAt !== null) {
+    if (payload.reason === 'kicked') {
+      leaveCall()
+      toastState.show({ variant: 'error', message: VOICE_KICKED_MESSAGE })
       return
     }
+    removeChannelSnapshot(context)
+    // While (re)joining, this only answers a leave we sent ourselves.
     if (voiceState.status === 'connected') {
       beginReconnectLifecycle(context)
-      return
     }
-    clearActiveChannelState(false)
     return
   }
   if (state === 'failed') {
@@ -720,6 +723,7 @@ export const voiceState = $state({
   isMuted: false,
   isDeafened: false,
   isSpeaking: false,
+  // The channel of the current call, which need not be the one on screen.
   activeGuildSlug: null as string | null,
   activeChannelSlug: null as string | null,
   attempt: 0,
@@ -849,24 +853,27 @@ export const voiceState = $state({
     queueParticipantVolumePersistence(ownerUserId, persistedVolumes)
   },
 
+  /** Whether a call is up or being set up, as opposed to a join that gave up. */
+  isInCall: (): boolean =>
+    voiceState.activeChannelSlug !== null &&
+    (voiceState.status !== 'failed' || voiceState.reconnectStartedAt !== null),
+
+  /** Joins a voice channel, leaving the one we are in. */
   activateVoiceChannel: (guildSlug: string, channelSlug: string): void => {
     const normalizedGuild = guildSlug.trim()
     const normalizedChannel = channelSlug.trim()
-    if (!normalizedGuild || !normalizedChannel) {
-      voiceState.clearActiveChannel()
-      return
-    }
+    if (!normalizedGuild || !normalizedChannel) return
     if (
       voiceState.activeGuildSlug === normalizedGuild &&
       voiceState.activeChannelSlug === normalizedChannel &&
-      (voiceState.status === 'connecting' ||
-        voiceState.status === 'retrying' ||
-        voiceState.status === 'connected' ||
-        voiceState.status === 'failed')
+      voiceState.isInCall()
     ) {
       return
     }
 
+    // Before leaving: this can still send an update for the previous channel.
+    // Mute and deafen carry over: switching channels must not open the mic.
+    voiceClient.close()
     const previousContext = activeContext()
     if (
       previousContext &&
@@ -878,8 +885,6 @@ export const voiceState = $state({
     }
     clearRetryTimer()
     clearJoinTimeoutTimer()
-    voiceClient.close()
-    resetControlState()
     voiceState.activeGuildSlug = normalizedGuild
     voiceState.activeChannelSlug = normalizedChannel
     voiceState.attempt = 0
@@ -892,10 +897,6 @@ export const voiceState = $state({
       { guildSlug: normalizedGuild, channelSlug: normalizedChannel },
       false,
     )
-  },
-
-  clearActiveChannel: (): void => {
-    clearActiveChannelState(true)
   },
 
   toggleMute: (): void => {
@@ -927,7 +928,7 @@ export const voiceState = $state({
   },
 
   disconnect: (): void => {
-    clearActiveChannelState(true)
+    leaveCall()
   },
 
   statusForChannel: (

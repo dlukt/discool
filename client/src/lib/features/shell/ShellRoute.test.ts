@@ -1,4 +1,6 @@
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
+import { flushSync } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { routerGoto } = vi.hoisted(() => ({
@@ -28,21 +30,11 @@ const { voiceState } = vi.hoisted(() => ({
       | 'disconnected'
       | 'retrying'
       | 'failed',
-    statusMessageForChannel: vi.fn<
-      (guildSlug: string, channelSlug: string) => string | null
-    >(() => null),
-    statusForChannel: vi.fn<
-      (
-        guildSlug: string,
-        channelSlug: string,
-      ) =>
-        | 'idle'
-        | 'connecting'
-        | 'connected'
-        | 'disconnected'
-        | 'retrying'
-        | 'failed'
-    >(() => 'connected'),
+    statusMessage: null as string | null,
+    activeGuildSlug: null as string | null,
+    activeChannelSlug: null as string | null,
+    isInCall: vi.fn(() => voiceState.activeChannelSlug !== null),
+    initializeParticipantVolumes: vi.fn(async () => {}),
     activeChannelParticipants: vi.fn<
       () => Array<{
         userId: string
@@ -61,7 +53,6 @@ const { voiceState } = vi.hoisted(() => ({
     isMuted: false,
     isDeafened: false,
     activateVoiceChannel: vi.fn(),
-    clearActiveChannel: vi.fn(),
     toggleMute: vi.fn(),
     toggleDeafen: vi.fn(),
     disconnect: vi.fn(),
@@ -72,6 +63,7 @@ const { guildState, channelState, dmState } = vi.hoisted(() => {
   const guildState = {
     version: 0,
     loading: false,
+    loaded: true,
     guilds: [
       {
         id: 'guild-1',
@@ -171,6 +163,9 @@ const { guildState, channelState, dmState } = vi.hoisted(() => {
         isDefault: boolean
       }>
     >,
+    get cachedChannelsByGuild() {
+      return channelState.channelsByGuild
+    },
     categories: [] as Array<{ slug: string; name: string; position: number }>,
     orderedChannelsForGuild: vi.fn(
       (guildSlug: string) => channelState.channelsByGuild[guildSlug] ?? [],
@@ -398,6 +393,42 @@ function createLobbyChannels() {
   ]
 }
 
+function createVoiceChannel(slug: string) {
+  return {
+    id: `channel-${slug}`,
+    guildId: 'guild-1',
+    slug,
+    name: slug,
+    topic: null,
+    kind: 'voice',
+    position: 2,
+    categorySlug: null,
+    isDefault: false,
+  }
+}
+
+function joinVoice(slug = 'standup') {
+  channelState.channelsByGuild.lobby.push({
+    ...createVoiceChannel(slug),
+    name: 'Stand-up',
+  })
+  voiceState.activeGuildSlug = 'lobby'
+  voiceState.activeChannelSlug = slug
+}
+
+function buildRoute(
+  path: string,
+  params: Record<string, string> = {},
+): RenderProps['route'] {
+  return {
+    result: {
+      path: { condition: 'exact-match', original: path, params },
+      querystring: { condition: 'exact-match', original: {}, params: {} },
+      status: 200,
+    },
+  }
+}
+
 function createEngineeringChannels() {
   return [
     {
@@ -480,17 +511,19 @@ describe('ShellRoute', () => {
     blockState.isBlocked.mockReset()
     blockState.isBlocked.mockReturnValue(false)
     voiceState.status = 'connected'
-    voiceState.statusMessageForChannel.mockReset()
-    voiceState.statusMessageForChannel.mockReturnValue(null)
-    voiceState.statusForChannel.mockReset()
-    voiceState.statusForChannel.mockImplementation(() => voiceState.status)
+    voiceState.statusMessage = null
+    voiceState.activeGuildSlug = null
+    voiceState.activeChannelSlug = null
+    voiceState.isInCall.mockReset()
+    voiceState.isInCall.mockImplementation(
+      () => voiceState.activeChannelSlug !== null,
+    )
     voiceState.activeChannelParticipants.mockReset()
     voiceState.activeChannelParticipants.mockReturnValue([])
     voiceState.setParticipantVolume.mockClear()
     voiceState.isMuted = false
     voiceState.isDeafened = false
     voiceState.activateVoiceChannel.mockClear()
-    voiceState.clearActiveChannel.mockClear()
     voiceState.toggleMute.mockClear()
     voiceState.toggleDeafen.mockClear()
     voiceState.disconnect.mockClear()
@@ -581,6 +614,7 @@ describe('ShellRoute', () => {
 
   it('keeps mobile voice controls available while switching panels', async () => {
     setViewport(600)
+    joinVoice()
     const props = buildProps()
     const { getByRole, getByTestId } = render(ShellRoute, props)
 
@@ -589,10 +623,14 @@ describe('ShellRoute', () => {
     await fireEvent.click(getByRole('button', { name: 'Members' }))
     expect(getByRole('heading', { name: 'Members' })).toBeInTheDocument()
     expect(getByTestId('mobile-voice-bar-container')).toBeInTheDocument()
+
+    await fireEvent.click(getByRole('button', { name: 'Channels' }))
+    expect(getByTestId('voice-bar')).toBeVisible()
   })
 
   it('opens and dismisses the mobile voice sheet with touch-safe controls', async () => {
     setViewport(600)
+    joinVoice()
     voiceState.activeChannelParticipants.mockReturnValue([
       {
         userId: 'user-2',
@@ -724,91 +762,157 @@ describe('ShellRoute', () => {
     })
   })
 
-  it('activates voice when route switches between voice channels', async () => {
-    const voiceChannels = [
-      {
-        id: 'channel-voice-a',
-        guildId: 'guild-1',
-        slug: 'voice-a',
-        name: 'voice-a',
-        topic: null,
-        kind: 'voice',
-        position: 0,
-        categorySlug: null,
-        isDefault: true,
-      },
-      {
-        id: 'channel-voice-b',
-        guildId: 'guild-1',
-        slug: 'voice-b',
-        name: 'voice-b',
-        topic: null,
-        kind: 'voice',
-        position: 1,
-        categorySlug: null,
-        isDefault: false,
-      },
-    ]
-    channelState.channelsByGuild = { lobby: voiceChannels }
-    channelState.channels = [...voiceChannels]
+  it.each([
+    ['a text channel', 'channel', '/lobby/general', { channel: 'general' }],
+    ['another voice channel', 'channel', '/lobby/games', { channel: 'games' }],
+    ['a DM', 'dm', '/dm/dm-1', { dm: 'dm-1' }],
+    ['the settings', 'settings', '/settings', {}],
+    ['the home screen', 'home', '/', {}],
+  ] as const)(
+    'stays in the call when opening %s',
+    async (_name, mode, path, params) => {
+      joinVoice()
+      channelState.channelsByGuild.lobby.push(createVoiceChannel('games'))
+      const { getByTestId, rerender } = render(
+        ShellRoute,
+        buildProps({
+          route: buildRoute('/lobby/standup', {
+            guild: 'lobby',
+            channel: 'standup',
+          }),
+        }),
+      )
 
-    const view = render(
-      ShellRoute,
-      buildProps({
-        route: {
-          result: {
-            path: {
-              condition: 'exact-match',
-              original: '/lobby/voice-a',
-              params: { guild: 'lobby', channel: 'voice-a' },
-            },
-            querystring: {
-              condition: 'exact-match',
-              original: {},
-              params: {},
-            },
-            status: 200,
-          },
-        },
-      }),
-    )
+      await rerender(
+        buildProps({
+          mode,
+          route: buildRoute(path, {
+            ...(mode === 'channel' ? { guild: 'lobby' } : {}),
+            ...params,
+          }),
+        }),
+      )
 
+      expect(voiceState.disconnect).not.toHaveBeenCalled()
+      expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+      expect(getByTestId('voice-bar-channel')).toHaveTextContent('#Stand-up')
+      expect(getByTestId('voice-bar-guild')).toHaveTextContent('Lobby')
+    },
+  )
+
+  it('hides the voice bar outside a call', () => {
+    const { queryByTestId } = render(ShellRoute, buildProps())
+    expect(queryByTestId('voice-bar')).not.toBeInTheDocument()
+  })
+
+  it('leaves the call when its channel is deleted', async () => {
+    joinVoice()
+    channelState.channelsByGuild.lobby = createLobbyChannels()
+    render(ShellRoute, buildProps())
     await waitFor(() => {
+      expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('when a channel is renamed during a call', () => {
+    // The mocked store is not reactive, so tell the shell about each rename.
+    const revision = new SvelteMap<string, number>()
+
+    function renameChannel(slug: string, nextSlug: string) {
+      channelState.channelsByGuild.lobby =
+        channelState.channelsByGuild.lobby.map((channel) =>
+          channel.slug === slug ? { ...channel, slug: nextSlug } : channel,
+        )
+      revision.set('lobby', (revision.get('lobby') ?? 0) + 1)
+      flushSync()
+    }
+
+    beforeEach(() => {
+      const spy = vi
+        .spyOn(channelState, 'cachedChannelsByGuild', 'get')
+        .mockImplementation(() => {
+          revision.get('lobby')
+          return channelState.channelsByGuild
+        })
+      return () => spy.mockRestore()
+    })
+
+    it('rejoins under the new slug', () => {
+      joinVoice()
+      render(ShellRoute, buildProps())
+      flushSync()
+
+      renameChannel('standup', 'war-room')
+
+      expect(voiceState.activateVoiceChannel).toHaveBeenCalledTimes(1)
       expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
         'lobby',
-        'voice-a',
+        'war-room',
       )
+      expect(voiceState.disconnect).not.toHaveBeenCalled()
     })
-    voiceState.activateVoiceChannel.mockClear()
-    voiceState.clearActiveChannel.mockClear()
 
-    await view.rerender(
-      buildProps({
-        route: {
-          result: {
-            path: {
-              condition: 'exact-match',
-              original: '/lobby/voice-b',
-              params: { guild: 'lobby', channel: 'voice-b' },
-            },
-            querystring: {
-              condition: 'exact-match',
-              original: {},
-              params: {},
-            },
-            status: 200,
-          },
-        },
-      }),
-    )
+    it('keeps the call when it is in another channel', () => {
+      joinVoice()
+      channelState.channelsByGuild.lobby.push(createVoiceChannel('games'))
+      render(ShellRoute, buildProps())
+      flushSync()
 
+      renameChannel('games', 'arcade')
+
+      expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+      expect(voiceState.disconnect).not.toHaveBeenCalled()
+    })
+
+    it('does not retry a join that gave up', () => {
+      joinVoice()
+      voiceState.isInCall.mockReturnValue(false)
+      render(ShellRoute, buildProps())
+      flushSync()
+
+      renameChannel('standup', 'war-room')
+
+      expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+      expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('leaves the call when its guild is no longer accessible', async () => {
+    joinVoice()
+    guildState.guilds = [createEngineeringGuild()]
+    render(ShellRoute, buildProps())
     await waitFor(() => {
-      expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
-        'lobby',
-        'voice-b',
-      )
+      expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
     })
-    expect(voiceState.clearActiveChannel).not.toHaveBeenCalled()
+  })
+
+  it('leaves the call when the shell goes away on logout', () => {
+    joinVoice()
+    const { unmount } = render(ShellRoute, buildProps())
+    expect(voiceState.disconnect).not.toHaveBeenCalled()
+    unmount()
+    expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  it('joins a voice channel picked in the quick switcher', async () => {
+    channelState.channelsByGuild.lobby.push(createVoiceChannel('games'))
+    const { getByTestId } = render(ShellRoute, buildProps())
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.click(
+      getByTestId('quick-switcher-result-channel:lobby:random'),
+    )
+    expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+
+    await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await fireEvent.click(
+      getByTestId('quick-switcher-result-channel:lobby:games'),
+    )
+    expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
+      'lobby',
+      'games',
+    )
+    expect(routerGoto).toHaveBeenLastCalledWith('/lobby/games')
   })
 
   it('shows a non-blocking reconnecting status message while websocket reconnects', async () => {

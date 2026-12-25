@@ -930,6 +930,14 @@ function handleArrowNavigation(event: KeyboardEvent) {
   focusByDelta(source, event.key === 'ArrowDown' ? 1 : -1)
 }
 
+// Joining takes a click. Just ending up on a voice channel (a reload, the back
+// button, opening its guild) must not switch the microphone on, nor pull the
+// user out of the call they are in.
+function handleChannelClick(channel: Channel) {
+  if (channel.channelType !== 'voice') return
+  voiceState.activateVoiceChannel(activeGuild, channel.slug)
+}
+
 function handleChannelKeydown(event: KeyboardEvent, channelSlug: string) {
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     if (!canManageChannels) return
@@ -1009,6 +1017,7 @@ function handleCategoryHeaderKeydown(
         aria-current={active ? 'page' : undefined}
         data-has-unread-activity={channel.hasUnreadActivity ? 'true' : 'false'}
         data-channel-nav="true"
+        onclick={() => handleChannelClick(channel)}
         onkeydown={(event) => handleChannelKeydown(event, channel.slug)}
         data-testid={`channel-link-${channel.slug}`}
       >

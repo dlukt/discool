@@ -52,6 +52,9 @@ export class VoiceWebRtcClient {
 
   private isSpeaking = false
 
+  /** Changes on every close, so that a negotiation can tell it was cut off. */
+  private session = 0
+
   constructor(private readonly sendSignal: SendSignal) {}
 
   setSpeakingStateListener(
@@ -100,7 +103,23 @@ export class VoiceWebRtcClient {
     onPeerState: PeerStateListener,
   ): Promise<void> {
     this.close()
-    const localAudioTrack = await this.requestLocalAudioTrack()
+    const session = this.session
+    try {
+      await this.answerOffer(context, sdp, onPeerState, session)
+    } catch (error) {
+      // Closing makes the remaining steps fail, which is nobody's concern.
+      if (session === this.session) throw error
+    }
+  }
+
+  private async answerOffer(
+    context: VoiceJoinContext,
+    sdp: string,
+    onPeerState: PeerStateListener,
+    session: number,
+  ): Promise<void> {
+    const localAudioTrack = await this.requestLocalAudioTrack(session)
+    if (!localAudioTrack) return
     const connection = this.createPeerConnection(context, onPeerState)
     this.peerConnection = connection
 
@@ -110,6 +129,7 @@ export class VoiceWebRtcClient {
 
     const answer = await connection.createAnswer()
     await connection.setLocalDescription(answer)
+    if (session !== this.session) return
     const localSdp = connection.localDescription?.sdp?.trim() || ''
     if (!localSdp) {
       throw new Error('Voice answer SDP is missing.')
@@ -161,6 +181,7 @@ export class VoiceWebRtcClient {
   }
 
   close(): void {
+    this.session += 1
     if (this.peerConnection) {
       this.peerConnection.onicecandidate = null
       this.peerConnection.onconnectionstatechange = null
@@ -224,7 +245,10 @@ export class VoiceWebRtcClient {
     }
   }
 
-  private async requestLocalAudioTrack(): Promise<MediaStreamTrack> {
+  /** Resolves to null when the session was closed in the meantime. */
+  private async requestLocalAudioTrack(
+    session: number,
+  ): Promise<MediaStreamTrack | null> {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -233,6 +257,12 @@ export class VoiceWebRtcClient {
       throw new Error('Microphone access is unavailable in this browser.')
     }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    if (session !== this.session) {
+      for (const track of stream.getTracks()) {
+        track.stop()
+      }
+      return null
+    }
     const [audioTrack] = stream.getAudioTracks()
     if (!audioTrack) {
       for (const track of stream.getTracks()) {

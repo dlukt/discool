@@ -18,14 +18,13 @@ import GuildSettings from '$lib/features/guild/GuildSettings.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
 import InviteModal from '$lib/features/guild/InviteModal.svelte'
 import { blockState } from '$lib/features/identity/blockStore.svelte'
+import { identityState } from '$lib/features/identity/identityStore.svelte'
 import MemberList from '$lib/features/members/MemberList.svelte'
 import { presenceState } from '$lib/features/members/presenceStore.svelte'
 import VoiceBar from '$lib/features/voice/VoiceBar.svelte'
+import VoiceDock from '$lib/features/voice/VoiceDock.svelte'
 import VoicePanel from '$lib/features/voice/VoicePanel.svelte'
-import {
-  VOICE_CONNECTION_LOST_MESSAGE,
-  voiceState,
-} from '$lib/features/voice/voiceStore.svelte'
+import { voiceState } from '$lib/features/voice/voiceStore.svelte'
 import { toastState } from '$lib/feedback/toastStore.svelte'
 import { toUserFacingError } from '$lib/feedback/userFacingError'
 import { portal } from '$lib/portal'
@@ -43,6 +42,8 @@ type QuickSwitcherResult = {
   label: string
   description: string
   path: string
+  /** Set for voice channels: picking one joins it. */
+  voiceChannel?: { guildSlug: string; channelSlug: string }
   searchTokens: string[]
   recencyOrder: number
   stableKey: string
@@ -407,7 +408,7 @@ function handleQuickSwitcherKeydown(event: KeyboardEvent): void {
     const selectedResult = quickSwitcherFlatResults[quickSwitcherActiveIndex]
     if (!selectedResult) return
     event.preventDefault()
-    void handleQuickSwitcherPick(selectedResult.path)
+    void handleQuickSwitcherPick(selectedResult)
     return
   }
   trapQuickSwitcherFocus(event)
@@ -548,6 +549,8 @@ onMount(() => {
   )
   return () => {
     unsubscribeLifecycle()
+    // Signing out takes the shell, and with it the only way to hang up, away.
+    voiceState.disconnect()
     window.removeEventListener('resize', syncViewport)
     window.removeEventListener('keydown', handleUnreadHotkey)
     window.removeEventListener('keydown', handleQuickSwitcherHotkey)
@@ -578,33 +581,23 @@ let params = $derived(
 let activeGuild = $derived(params.guild ?? '')
 let activeChannel = $derived(params.channel ?? '')
 let activeDm = $derived(params.dm ?? null)
-let voiceStatusMessage = $derived(
-  shellMode === 'channel'
-    ? voiceState.statusMessageForChannel(activeGuild, activeChannel)
-    : null,
+// The call goes on while the route changes, so none of this looks at the route.
+let voiceGuild = $derived(voiceState.activeGuildSlug ?? '')
+let voiceChannel = $derived(voiceState.activeChannelSlug ?? '')
+let voiceGuildName = $derived(guildState.bySlug(voiceGuild)?.name ?? voiceGuild)
+let voiceChannelName = $derived(
+  channelState
+    .orderedChannelsForGuild(voiceGuild)
+    .find((channel) => channel.slug === voiceChannel)?.name ?? voiceChannel,
 )
-let voiceConnectionState = $derived(
-  shellMode === 'channel'
-    ? voiceState.statusForChannel(activeGuild, activeChannel)
-    : 'idle',
-)
-let showMobileVoiceControls = $derived(
-  viewport === 'mobile' &&
-    shellMode === 'channel' &&
-    (voiceConnectionState === 'connected' ||
-      voiceConnectionState === 'retrying' ||
-      (voiceConnectionState === 'failed' &&
-        voiceStatusMessage === VOICE_CONNECTION_LOST_MESSAGE)),
-)
+let inCall = $derived(voiceState.isInCall())
+let showMobileVoiceControls = $derived(viewport === 'mobile' && inCall)
 let activeVoiceParticipants = $derived(
   showMobileVoiceControls ? voiceState.activeChannelParticipants() : [],
 )
 let mobileVoiceQuality = $derived.by(() => {
-  if (voiceConnectionState === 'connected') return 'green'
-  if (
-    voiceConnectionState === 'connecting' ||
-    voiceConnectionState === 'retrying'
-  )
+  if (voiceState.status === 'connected') return 'green'
+  if (voiceState.status === 'connecting' || voiceState.status === 'retrying')
     return 'yellow'
   return 'red'
 })
@@ -759,6 +752,10 @@ let quickChannelResults = $derived.by(() => {
         label: `#${channelLabel}`,
         description: guild.name,
         path: `/${guild.slug}/${channel.slug}`,
+        voiceChannel:
+          resolveChannelType(channel) === 'voice'
+            ? { guildSlug: guild.slug, channelSlug: channel.slug }
+            : undefined,
         searchTokens: [
           normalizeQuickSwitcherToken(channelLabel),
           normalizeQuickSwitcherToken(channel.slug),
@@ -903,9 +900,15 @@ async function handleDismissRecoveryNudge() {
   await onDismissRecoveryNudge?.()
 }
 
-async function handleQuickSwitcherPick(path: string): Promise<void> {
+async function handleQuickSwitcherPick(
+  result: QuickSwitcherResult,
+): Promise<void> {
   closeQuickSwitcher({ restoreFocus: false })
-  await goto(path)
+  if (result.voiceChannel) {
+    const { guildSlug, channelSlug } = result.voiceChannel
+    voiceState.activateVoiceChannel(guildSlug, channelSlug)
+  }
+  await goto(result.path)
 }
 
 function openGuildSettings() {
@@ -978,18 +981,46 @@ $effect(() => {
 })
 
 $effect(() => {
-  if (shellMode !== 'channel') {
-    voiceState.clearActiveChannel()
+  void voiceState.initializeParticipantVolumes(
+    identityState.session?.user.id ?? null,
+  )
+})
+
+// Navigation does not end a call, but losing the guild or the channel does.
+let lastCallChannel: { guild: string; slug: string; id: string } | null = null
+$effect(() => {
+  if (!voiceGuild || !voiceChannel) return
+  const guildGone =
+    guildState.loaded &&
+    !guildState.loading &&
+    guildState.bySlug(voiceGuild) === null
+  if (guildGone) {
+    untrack(() => voiceState.disconnect())
     return
   }
-  const active = channelState
-    .orderedChannelsForGuild(activeGuild)
-    .find((channel) => channel.slug === activeChannel)
-  if (active && resolveChannelType(active) === 'voice') {
-    voiceState.activateVoiceChannel(activeGuild, activeChannel)
+
+  const channels = channelState.cachedChannelsByGuild[voiceGuild]
+  if (!channels) return
+  const current = channels.find((channel) => channel.slug === voiceChannel)
+  if (current) {
+    lastCallChannel = { guild: voiceGuild, slug: voiceChannel, id: current.id }
     return
   }
-  voiceState.clearActiveChannel()
+
+  // Calls go by slug, so a renamed channel has to be joined again.
+  const renamedId =
+    lastCallChannel?.guild === voiceGuild &&
+    lastCallChannel.slug === voiceChannel
+      ? lastCallChannel.id
+      : null
+  const renamed = channels.find((channel) => channel.id === renamedId)
+  untrack(() => {
+    if (renamed && voiceState.isInCall()) {
+      voiceState.activateVoiceChannel(voiceGuild, renamed.slug)
+    } else {
+      voiceState.disconnect()
+    }
+  })
 })
 
 $effect(() => {
@@ -1120,7 +1151,23 @@ $effect(() => {
   />
 {/snippet}
 
-{#snippet messageArea(showVoiceControls: boolean, visible: boolean)}
+{#snippet mobileVoiceBar()}
+  <VoiceBar
+    guildName={voiceGuildName}
+    channelName={voiceChannelName}
+    connectionState={voiceState.status}
+    variant="mobile"
+    isMuted={voiceState.isMuted}
+    isDeafened={voiceState.isDeafened}
+    isParticipantsOpen={mobileVoiceSheetOpen}
+    onToggleParticipants={openMobileVoiceSheet}
+    onToggleMute={() => voiceState.toggleMute()}
+    onDisconnect={() => voiceState.disconnect()}
+    onOpenSheet={openMobileVoiceSheet}
+  />
+{/snippet}
+
+{#snippet messageArea(visible: boolean)}
   <MessageArea
     mode={shellMode}
     activeGuild={activeGuild}
@@ -1129,7 +1176,6 @@ $effect(() => {
     displayName={shellDisplayName}
     isAdmin={canAccessAdmin}
     showRecoveryNudge={shellRecoveryNudge}
-    showVoiceControls={showVoiceControls}
     visible={visible}
     onOpenSettings={handleOpenSettings}
     onDismissRecoveryNudge={handleDismissRecoveryNudge}
@@ -1166,7 +1212,12 @@ $effect(() => {
         <div class="w-[72px] shrink-0">{@render guildRail()}</div>
         <div class="flex min-w-0 flex-1 flex-col rounded-tl-lg border-t border-l">
           <div class="min-h-0 flex-1">{@render sidebar()}</div>
-          <div class="p-2">{@render userPanel()}</div>
+          <div class="space-y-2 p-2">
+            {#if showMobileVoiceControls}
+              {@render mobileVoiceBar()}
+            {/if}
+            {@render userPanel()}
+          </div>
         </div>
       </div>
     {:else}
@@ -1182,25 +1233,12 @@ $effect(() => {
       hidden={mobilePanel === 'navigation'}
       class="flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
     >
-      {#if showMobileVoiceControls}
+      {#if showMobileVoiceControls && mobilePanel !== 'navigation'}
         <div
           class="border-b px-2 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-2"
           data-testid="mobile-voice-bar-container"
         >
-          <VoiceBar
-            guildName={activeGuildRecord?.name ?? activeGuild}
-            channelName={activeChannelRecord?.name ?? activeChannel}
-            connectionState={voiceConnectionState}
-            variant="mobile"
-            isMuted={voiceState.isMuted}
-            isDeafened={voiceState.isDeafened}
-            isParticipantsOpen={mobileVoiceSheetOpen}
-            onToggleParticipants={openMobileVoiceSheet}
-            onToggleMute={() => voiceState.toggleMute()}
-            onToggleDeafen={() => voiceState.toggleDeafen()}
-            onDisconnect={() => voiceState.disconnect()}
-            onOpenSheet={openMobileVoiceSheet}
-          />
+          {@render mobileVoiceBar()}
         </div>
       {/if}
 
@@ -1210,7 +1248,7 @@ $effect(() => {
         {/if}
         <!-- Hidden rather than removed, to keep drafts and running uploads. -->
         <div class="h-full" hidden={!mobileConversationVisible}>
-          {@render messageArea(false, mobileConversationVisible)}
+          {@render messageArea(mobileConversationVisible)}
         </div>
       </div>
     </main>
@@ -1260,7 +1298,7 @@ $effect(() => {
           <div class="flex items-center gap-2">
             <Icon name="volume" class="size-5 text-muted-foreground" />
             <p class="min-w-0 flex-1 truncate font-semibold text-heading">
-              {activeChannelRecord?.name ?? activeChannel}
+              {voiceChannelName}
             </p>
             <span
               class={`size-2.5 rounded-full ${mobileVoiceQuality === 'green' ? 'bg-positive' : mobileVoiceQuality === 'yellow' ? 'bg-warning' : 'bg-destructive'}`}
@@ -1284,13 +1322,13 @@ $effect(() => {
             </button>
           </div>
 
-          {#if voiceStatusMessage}
+          {#if voiceState.statusMessage}
             <p
               class="notice notice-error"
               data-testid="mobile-voice-sheet-status"
-              aria-live={voiceConnectionState === 'failed' ? 'assertive' : 'polite'}
+              aria-live={voiceState.status === 'failed' ? 'assertive' : 'polite'}
             >
-              {voiceStatusMessage}
+              {voiceState.statusMessage}
             </p>
           {/if}
 
@@ -1325,7 +1363,7 @@ $effect(() => {
           </div>
 
           <VoicePanel
-            channelName={activeChannelRecord?.name ?? activeChannel}
+            channelName={voiceChannelName}
             participants={activeVoiceParticipants}
             variant="mobile-sheet"
             onParticipantVolumeChange={(participantUserId, volumePercent) => {
@@ -1353,12 +1391,24 @@ $effect(() => {
     </div>
 
     <div class="flex min-h-0 flex-1">
-      <div class="relative flex w-[312px] shrink-0 xl:w-[372px]">
-        <div class="w-[72px] shrink-0 pb-[72px]">{@render guildRail()}</div>
-        <div class="min-w-0 flex-1 rounded-tl-lg border-t border-l pb-[72px]">
-          {@render sidebar()}
+      <div class="flex w-[312px] shrink-0 flex-col xl:w-[372px]">
+        <div class="flex min-h-0 flex-1">
+          <div class="w-[72px] shrink-0">{@render guildRail()}</div>
+          <div class="min-w-0 flex-1 rounded-tl-lg border-t border-l">
+            {@render sidebar()}
+          </div>
         </div>
-        <div class="absolute inset-x-2 bottom-2">{@render userPanel()}</div>
+        <div class="space-y-2 p-2">
+          {#if inCall}
+            <VoiceDock
+              guildSlug={voiceGuild}
+              channelSlug={voiceChannel}
+              guildName={voiceGuildName}
+              channelName={voiceChannelName}
+            />
+          {/if}
+          {@render userPanel()}
+        </div>
       </div>
 
       <div class="relative flex min-w-0 flex-1 flex-col border-t border-l bg-background">
@@ -1398,7 +1448,7 @@ $effect(() => {
             bind:this={mainContent}
             class="min-w-0 flex-1 overflow-hidden outline-none"
           >
-            {@render messageArea(true, true)}
+            {@render messageArea(true)}
           </main>
 
           {#if membersVisible && viewport === 'desktop'}
@@ -1498,7 +1548,7 @@ $effect(() => {
                       ? 'bg-white/10 text-heading'
                       : ''
                   }`}
-                  onclick={() => void handleQuickSwitcherPick(result.path)}
+                  onclick={() => void handleQuickSwitcherPick(result)}
                   onmousemove={() => {
                     quickSwitcherActiveIndex = result.selectionIndex
                   }}
