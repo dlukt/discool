@@ -47,10 +47,10 @@ async function handleRecover() {
 }
 </script>
 
-<main class="min-h-screen bg-background p-8">
-  <div class="mx-auto w-full max-w-md space-y-6 rounded-lg border border-border bg-card p-8">
+<main class="auth-page">
+  <div class="auth-card space-y-6">
     <header class="space-y-2 text-center">
-      <h1 class="text-2xl font-semibold tracking-tight">
+      <h1 class="text-2xl font-bold text-heading">
         Your stored identity appears to be damaged
       </h1>
       <p class="text-sm text-muted-foreground">
@@ -60,7 +60,7 @@ async function handleRecover() {
 
     {#if errorMessage}
       <div
-        class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        class="notice notice-error"
         role="alert"
       >
         {errorMessage}
@@ -70,13 +70,13 @@ async function handleRecover() {
     <div class="space-y-3">
       <button
         type="button"
-        class="inline-flex w-full items-center justify-center gap-2 rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        class="btn btn-primary w-full gap-2"
         onclick={() => void handleStartFresh()}
         disabled={submitting}
       >
         {#if submitting}
           <span
-            class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-fire-foreground border-t-transparent"
+            class="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white-foreground border-t-transparent"
             aria-hidden="true"
           ></span>
           Starting fresh...
@@ -87,7 +87,7 @@ async function handleRecover() {
 
       <button
         type="button"
-        class="inline-flex w-full items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        class="btn btn-secondary w-full"
         disabled={submitting}
         onclick={() => void handleRecover()}
       >

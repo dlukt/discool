@@ -796,6 +796,42 @@ describe('MessageArea', () => {
     expect(composer.value).toBe('***hello*** `world`')
   })
 
+  it('groups messages by author within seven minutes and splits days', () => {
+    seedChannelMessages('lobby:general', 5)
+    const messages = timelineByChannel['lobby:general']
+    const times = [
+      '2026-03-01T12:00:00', // first of the day
+      '2026-03-01T12:06:00', // same author, shortly after
+      '2026-03-01T12:20:00', // same author, but 14 minutes later
+      '2026-03-02T12:21:00', // next day
+      '2026-03-02T12:22:00', // someone else
+    ]
+    times.forEach((time, index) => {
+      const createdAt = new Date(time).toISOString()
+      Object.assign(messages[index], {
+        authorUserId: index === 4 ? 'user-9' : 'user-2',
+        createdAt,
+        updatedAt: createdAt,
+      })
+    })
+    messageState.version += 1
+
+    const { getAllByRole, getByTestId } = render(MessageArea, {
+      mode: 'channel',
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    })
+
+    const compact = messages.map(
+      (message) => getByTestId(`message-row-${message.id}`).dataset.compact,
+    )
+    expect(compact).toEqual(['false', 'true', 'false', 'false', 'false'])
+    expect(getAllByRole('separator')).toHaveLength(2)
+  })
+
   it('virtualizes long timelines and loads older history on upward scroll', async () => {
     seedChannelMessages('lobby:general', 160)
     messageState.version += 1

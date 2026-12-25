@@ -181,6 +181,7 @@ const { guildState, channelState, dmState } = vi.hoisted(() => {
       channelState.channels = nextChannels
       return nextChannels
     }),
+    prefetchChannels: vi.fn(async (_guildSlug: string) => {}),
     noteMessageActivity: vi.fn(),
     setChannelUnreadActivity: vi.fn(),
     createChannel: vi.fn(async () => channelState.channels[0]),
@@ -631,7 +632,7 @@ describe('ShellRoute', () => {
     })
   })
 
-  it('shows invite action only in channel mode', async () => {
+  it('swaps the channel list for settings navigation outside guilds', async () => {
     const props = buildProps()
     const view = render(ShellRoute, props)
     expect(
@@ -662,6 +663,24 @@ describe('ShellRoute', () => {
     expect(
       view.queryByRole('button', { name: 'Invite people' }),
     ).not.toBeInTheDocument()
+    expect(view.getByTestId('settings-nav')).toBeInTheDocument()
+    expect(view.queryByTestId('member-list')).not.toBeInTheDocument()
+  })
+
+  it('hides and remembers the member list on desktop', async () => {
+    setViewport(1400)
+    localStorage.removeItem('discool-members-visible')
+    const view = render(ShellRoute, buildProps())
+    const toggle = view.getByRole('button', { name: 'Toggle members' })
+    expect(view.getByTestId('member-list')).toBeInTheDocument()
+
+    await fireEvent.click(toggle)
+    expect(view.queryByTestId('member-list')).not.toBeInTheDocument()
+    view.unmount()
+
+    const reopened = render(ShellRoute, buildProps())
+    expect(reopened.queryByTestId('member-list')).not.toBeInTheDocument()
+    localStorage.removeItem('discool-members-visible')
   })
 
   it('renders GuildRail home button in channel mode', () => {
@@ -965,9 +984,6 @@ describe('ShellRoute', () => {
     await waitFor(() => {
       expect(view.getByTestId('quick-switcher')).toBeInTheDocument()
     })
-    expect(view.getByTestId('quick-switcher-overlay').className).toContain(
-      'items-center',
-    )
     const input = view.getByTestId('quick-switcher-input')
     await waitFor(() => {
       expect(input).toHaveFocus()
@@ -1180,25 +1196,22 @@ describe('ShellRoute', () => {
     }
     channelState.channels = [...channelState.channelsByGuild.lobby]
     channelState.activeGuild = 'lobby'
-    channelState.loadChannels.mockImplementation(async (guildSlug: string) => {
-      channelState.activeGuild = guildSlug
-      if (guildSlug === 'engineering') {
+    channelState.prefetchChannels.mockImplementation(
+      async (guildSlug: string) => {
+        if (guildSlug !== 'engineering') return
         channelState.channelsByGuild.engineering = createEngineeringChannels()
-      }
-      const nextChannels = channelState.channelsByGuild[guildSlug] ?? []
-      channelState.channels = nextChannels
-      return nextChannels
-    })
+      },
+    )
     const props = buildProps()
     const view = render(ShellRoute, props)
 
     await fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     await waitFor(() => {
-      expect(channelState.loadChannels).toHaveBeenCalledWith('engineering')
+      expect(channelState.prefetchChannels).toHaveBeenCalledWith('engineering')
     })
-    await waitFor(() => {
-      expect(channelState.loadChannels).toHaveBeenCalledWith('lobby')
-    })
+    // The open guild must keep its channel list while others are fetched.
+    expect(channelState.activeGuild).toBe('lobby')
+    expect(channelState.loadChannels).not.toHaveBeenCalled()
     await waitFor(() => {
       expect(
         view.getByTestId(

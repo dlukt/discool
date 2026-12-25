@@ -155,7 +155,7 @@ export async function loadStoredIdentity(): Promise<LoadStoredIdentityResult> {
     // IndexedDB can fail if storage was cleared or object stores are missing.
     return { status: 'corrupted' }
   }
-  if (!record || !record.registeredAt) return { status: 'none' }
+  if (!record?.registeredAt) return { status: 'none' }
 
   if (
     !(record.iv instanceof Uint8Array) ||

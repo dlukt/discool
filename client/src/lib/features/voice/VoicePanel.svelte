@@ -32,7 +32,7 @@ let isMobileSheetVariant = $derived(variant === 'mobile-sheet')
 </script>
 
 <section
-  class={`rounded-md border border-border bg-card/80 p-3 ${isMobileSheetVariant ? 'max-h-[40vh] overflow-y-auto' : ''}`}
+  class={`rounded-lg border bg-raised p-2 ${isMobileSheetVariant ? 'max-h-[40vh] overflow-y-auto' : ''}`}
   data-testid="voice-panel"
   data-variant={variant}
   aria-label={`Voice participants for ${channelName}`}
@@ -45,27 +45,24 @@ let isMobileSheetVariant = $derived(variant === 'mobile-sheet')
   >
     {occupancyAnnouncement}
   </p>
-  <header class="mb-2 flex items-center justify-between gap-2">
-    <h3 class="text-sm font-semibold text-foreground">Voice participants</h3>
-    <span class="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-      {participants.length}
-    </span>
-  </header>
+  <h3 class="px-2 py-1 text-sm font-medium text-muted-foreground">
+    In voice — {participants.length}
+  </h3>
 
   {#if participants.length === 0}
-    <p class="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="voice-panel-empty">
+    <p class="px-2 py-1 text-sm text-muted-foreground" data-testid="voice-panel-empty">
       No participants in voice.
     </p>
   {:else}
-      <ul class="space-y-1" data-testid="voice-panel-list">
-        {#each participants as participant (participant.userId)}
-          <VoiceParticipantRow
-            {participant}
-            showKickPlaceholder={canModerateVoiceParticipants}
-            onVolumeChange={onParticipantVolumeChange}
-            {onKickFromVoice}
-          />
-        {/each}
-      </ul>
-    {/if}
+    <ul class="space-y-0.5" data-testid="voice-panel-list">
+      {#each participants as participant (participant.userId)}
+        <VoiceParticipantRow
+          {participant}
+          showKickPlaceholder={canModerateVoiceParticipants}
+          onVolumeChange={onParticipantVolumeChange}
+          {onKickFromVoice}
+        />
+      {/each}
+    </ul>
+  {/if}
 </section>

@@ -4,100 +4,262 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Colours follow Discord's dark theme. Surfaces step up in lightness the closer
+ * they are to the reader: rail/sidebar -> chat -> raised -> popover.
+ */
 :root {
-  --radius: 0.625rem;
+  --radius: 0.5rem;
 
-  /* Navigation / Selection (Ice) */
-  --primary: 210 100% 60%;
-  --primary-foreground: 0 0% 100%;
-  --accent: 210 80% 20%;
-  --accent-foreground: 210 100% 70%;
+  /* Surfaces */
+  --rail: #2c2d32;
+  --sidebar: #2c2d32;
+  --background: #323339;
+  --raised: #383940;
+  --popover: #3a3b42;
+  --well: #292a2f;
 
-  /* Actions / CTAs (Fire) */
-  --fire: 20 90% 55%;
-  --fire-foreground: 0 0% 100%;
-  --destructive: 0 85% 55%;
-  --destructive-foreground: 0 0% 100%;
+  /* Text */
+  --heading: #fbfbfb;
+  --foreground: #dfe0e2;
+  --muted-foreground: #a4a5ac;
 
-  /* Neutral foundation (Zinc) */
-  --background: 240 6% 7%;
-  --foreground: 0 0% 90%;
-  --muted: 240 4% 16%;
-  --muted-foreground: 0 0% 55%;
-  --border: 240 4% 20%;
-  --ring: 210 100% 60%;
+  /* Controls */
+  --muted: #44454c;
+  --selected: #414248;
+  --border: rgb(255 255 255 / 0.07);
+  --input: rgb(255 255 255 / 0.1);
+  --ring: #6cb4ff;
 
-  /* Derived shadcn-svelte tokens */
-  --card: var(--muted);
-  --card-foreground: var(--foreground);
-  --popover: var(--muted);
-  --popover-foreground: var(--foreground);
-  --secondary: var(--accent);
-  --secondary-foreground: var(--accent-foreground);
-  --input: var(--border);
-
-  --sidebar: var(--background);
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
-  --sidebar-accent-foreground: var(--accent-foreground);
-  --sidebar-border: var(--border);
-  --sidebar-ring: var(--ring);
-
-  /* Domain-specific */
-  --channel-unread: 210 100% 60%;
-  --channel-active: 210 80% 20%;
-  --voice-connected: 142 70% 45%;
-  --voice-speaking: 210 100% 60%;
+  /* Brand and status */
+  --primary: #5865f2;
+  --primary-foreground: #ffffff;
+  --link: #7cb6ff;
+  --mention: #c9cdfb;
+  --destructive: #d22d39;
+  --destructive-foreground: #ffffff;
+  --danger: #fa8c91;
+  --positive: #43a25a;
+  --warning: #f0b232;
 }
 
 @theme inline {
+  --font-sans:
+    "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono:
+    "gg mono", "Source Code Pro", Consolas, "Andale Mono WT", "Andale Mono",
+    "Lucida Console", Monaco, "Courier New", monospace;
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
-  --color-card: hsl(var(--card));
-  --color-card-foreground: hsl(var(--card-foreground));
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-rail: var(--rail);
+  --color-sidebar: var(--sidebar);
+  --color-background: var(--background);
+  --color-raised: var(--raised);
+  --color-well: var(--well);
+  --color-card: var(--popover);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
 
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
-  --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-heading: var(--heading);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-selected: var(--selected);
 
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-ring: hsl(var(--ring));
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-link: var(--link);
+  --color-mention: var(--mention);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-danger: var(--danger);
+  --color-positive: var(--positive);
+  --color-warning: var(--warning);
 
-  --color-fire: hsl(var(--fire));
-  --color-fire-foreground: hsl(var(--fire-foreground));
-
-  --color-sidebar: hsl(var(--sidebar));
-  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
-  --color-sidebar-primary: hsl(var(--sidebar-primary));
-  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
-  --color-sidebar-accent: hsl(var(--sidebar-accent));
-  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
-  --color-sidebar-border: hsl(var(--sidebar-border));
-  --color-sidebar-ring: hsl(var(--sidebar-ring));
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(0 0 0 / 0.35) transparent;
   }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-1 outline-ring;
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+
+  button:not(:disabled),
+  summary,
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* --- Controls ------------------------------------------------------------ */
+
+@utility btn {
+  @apply inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility btn-sm {
+  @apply min-h-7 rounded-md px-2.5 py-1 text-xs;
+}
+
+@utility btn-primary {
+  @apply bg-primary text-primary-foreground enabled:hover:bg-[#4752c4] enabled:active:bg-[#3c45a5];
+}
+
+@utility btn-secondary {
+  @apply bg-muted text-heading enabled:hover:bg-[#50515a];
+}
+
+@utility btn-danger {
+  @apply bg-destructive text-destructive-foreground enabled:hover:bg-[#b42831];
+}
+
+@utility icon-btn {
+  @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors enabled:hover:bg-white/8 enabled:hover:text-heading disabled:cursor-not-allowed disabled:opacity-50;
+}
+
+@utility field {
+  @apply w-full rounded-lg border border-input bg-well px-3 py-2 text-base text-foreground placeholder:text-muted-foreground/80 focus:border-ring focus:outline-none disabled:cursor-not-allowed disabled:opacity-60;
+}
+
+@utility field-sm {
+  @apply rounded-md px-2 py-1.5 text-xs;
+}
+
+@utility field-invalid {
+  @apply border-danger focus:border-danger;
+}
+
+@utility file-field {
+  @apply block w-full text-sm text-muted-foreground file:mr-4 file:h-9 file:cursor-pointer file:rounded-lg file:border-0 file:bg-muted file:px-4 file:text-sm file:font-medium file:text-heading;
+}
+
+@utility menu-item {
+  @apply flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1.5 text-left text-sm text-foreground hover:bg-white/8 hover:text-heading focus-visible:bg-white/8 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent;
+}
+
+@utility menu-item-danger {
+  @apply text-danger hover:bg-destructive hover:text-white focus-visible:bg-destructive focus-visible:text-white;
+}
+
+@utility notice {
+  @apply rounded-lg border px-3 py-2 text-sm;
+}
+
+@utility notice-error {
+  @apply border-destructive/40 bg-destructive/15 text-danger;
+}
+
+@utility notice-success {
+  @apply border-positive/40 bg-positive/15 text-[#8fdca3];
+}
+
+/* --- Signed-out pages ---------------------------------------------------- */
+
+@utility auth-page {
+  @apply grid min-h-dvh place-items-center bg-[radial-gradient(ellipse_at_top,#4a51b8,#2c2d32_65%)] p-4;
+}
+
+@utility auth-card {
+  @apply w-full max-w-[480px] rounded-xl border bg-background p-8 shadow-2xl;
+}
+
+/* --- Message content ----------------------------------------------------- */
+
+.message-markdown {
+  overflow-wrap: anywhere;
+
+  :is(p, pre, blockquote, ul, ol, h1, h2, h3) {
+    margin: 0;
+  }
+
+  :is(h1, h2, h3) {
+    @apply mt-2 font-bold text-heading;
+  }
+
+  h1 {
+    @apply text-2xl;
+  }
+
+  h2 {
+    @apply text-xl;
+  }
+
+  ul {
+    @apply list-disc pl-6;
+  }
+
+  ol {
+    @apply list-decimal pl-6;
+  }
+
+  strong {
+    @apply font-bold;
+  }
+
+  a {
+    @apply text-link hover:underline;
+  }
+
+  code {
+    @apply rounded-sm bg-well px-1 py-px font-mono text-[0.85em];
+  }
+
+  pre {
+    @apply mt-1.5 max-w-[90%] overflow-x-auto rounded-sm border bg-well p-2 text-sm/snug;
+  }
+
+  pre code {
+    @apply rounded-none bg-transparent p-0 text-[length:inherit];
+  }
+
+  blockquote {
+    @apply my-0.5 border-l-4 border-white/20 pl-3;
+  }
+
+  /* highlight.js emits classes only; without these every code block is grey. */
+  .hljs-comment,
+  .hljs-quote {
+    color: #8b8d96;
+  }
+
+  :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type) {
+    color: #8f9bff;
+  }
+
+  :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-attribute) {
+    color: #7fd1a0;
+  }
+
+  :is(.hljs-number, .hljs-symbol, .hljs-built_in, .hljs-variable) {
+    color: #f2b26b;
+  }
+
+  :is(.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id) {
+    color: #6cc4f5;
+  }
+
+  :is(.hljs-deletion, .hljs-meta) {
+    color: #f08a90;
   }
 }

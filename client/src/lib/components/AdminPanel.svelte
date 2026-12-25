@@ -161,16 +161,16 @@ onDestroy(() => {
 
 <div class="space-y-4">
   <header class="space-y-1">
-    <h2 class="text-lg font-semibold tracking-tight">Admin</h2>
+    <h2 class="text-xl font-bold text-heading">Admin</h2>
     <p class="text-sm text-muted-foreground">Instance health and resource usage.</p>
   </header>
 
   {#if errorMessage && !health}
-    <div class="rounded-lg border border-border bg-card p-6">
-      <p class="text-sm text-destructive">{errorMessage}</p>
+    <div class="rounded-lg bg-raised p-6">
+      <p class="text-sm text-danger">{errorMessage}</p>
       <button
         type="button"
-        class="mt-4 inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
+        class="btn btn-primary mt-4"
         onclick={() => void loadHealth()}
       >
         Retry
@@ -179,7 +179,7 @@ onDestroy(() => {
   {:else if showSkeleton}
     <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
       {#each ['Server', 'Database', 'Connections'] as title}
-        <div class="rounded-lg border border-border bg-card p-4">
+        <div class="rounded-lg bg-raised p-4">
           <div class="animate-pulse space-y-3">
             <div class="h-4 w-24 rounded bg-muted" aria-hidden="true"></div>
             <div class="h-7 w-32 rounded bg-muted" aria-hidden="true"></div>
@@ -194,14 +194,14 @@ onDestroy(() => {
   {:else if health}
     {#if errorMessage}
       <div
-        class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        class="notice notice-error"
         role="alert"
       >
         <div class="flex items-start justify-between gap-3">
           <p class="flex-1">{errorMessage}</p>
           <button
             type="button"
-            class="inline-flex items-center justify-center rounded-md bg-fire px-3 py-1.5 text-xs font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+            class="btn btn-primary btn-sm"
             onclick={() => void loadHealth()}
             disabled={fetching}
           >
@@ -212,14 +212,14 @@ onDestroy(() => {
     {/if}
 
     <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
-      <div class="rounded-lg border border-border bg-card p-4">
-        <h3 class="text-sm font-medium text-primary">Server</h3>
+      <div class="rounded-lg bg-raised p-4">
+        <h3 class="text-base font-semibold text-heading">Server</h3>
         <div class="mt-3 space-y-3">
           <div>
             <p class="text-xs text-muted-foreground">CPU</p>
             <div class="mt-1 flex items-center gap-3">
               <progress
-                class="h-2 flex-1 overflow-hidden rounded bg-muted [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary"
+                class="h-2 flex-1 overflow-hidden rounded bg-well [&::-webkit-progress-bar]:bg-well [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary"
                 max="100"
                 value={Math.min(Math.max(health.cpuUsagePercent, 0), 100)}
               ></progress>
@@ -241,8 +241,8 @@ onDestroy(() => {
         </div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-4">
-        <h3 class="text-sm font-medium text-primary">Database</h3>
+      <div class="rounded-lg bg-raised p-4">
+        <h3 class="text-base font-semibold text-heading">Database</h3>
         <div class="mt-3 space-y-3">
           <div>
             <p class="text-xs text-muted-foreground">Size</p>
@@ -259,8 +259,8 @@ onDestroy(() => {
         </div>
       </div>
 
-      <div class="rounded-lg border border-border bg-card p-4">
-        <h3 class="text-sm font-medium text-primary">Connections</h3>
+      <div class="rounded-lg bg-raised p-4">
+        <h3 class="text-base font-semibold text-heading">Connections</h3>
         <div class="mt-3 space-y-3">
           <div>
             <p class="text-xs text-muted-foreground">WebSocket</p>
@@ -282,10 +282,10 @@ onDestroy(() => {
       </div>
     </div>
 
-    <div class="rounded-lg border border-border bg-card p-6">
+    <div class="rounded-lg bg-raised p-6">
       <div class="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div class="space-y-1">
-          <h3 class="text-sm font-medium text-primary">Backup</h3>
+          <h3 class="text-base font-semibold text-heading">Backup</h3>
           <p class="text-sm text-muted-foreground">
             Download a full database backup for restore or migration.
           </p>
@@ -294,7 +294,7 @@ onDestroy(() => {
         <div class="flex flex-col items-start gap-2 md:items-end">
           <button
             type="button"
-            class="inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+            class="btn btn-primary"
             onclick={() => void runBackup()}
             disabled={backingUp}
           >
@@ -311,14 +311,14 @@ onDestroy(() => {
 
       {#if backupErrorMessage}
         <div
-          class="mt-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+          class="notice notice-error mt-4"
           role="alert"
         >
           <div class="flex items-start justify-between gap-3">
             <p class="flex-1">{backupErrorMessage}</p>
             <button
               type="button"
-              class="inline-flex items-center justify-center rounded-md bg-fire px-3 py-1.5 text-xs font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              class="btn btn-primary btn-sm"
               onclick={() => void runBackup()}
               disabled={backingUp}
             >

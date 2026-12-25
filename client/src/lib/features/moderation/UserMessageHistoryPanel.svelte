@@ -1,7 +1,9 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+
 import { ApiError } from '$lib/api'
+import Modal from '$lib/components/Modal.svelte'
 import {
   fetchUserMessageHistory,
   type UserMessageHistoryEntry,
@@ -151,125 +153,106 @@ $effect(() => {
 })
 </script>
 
-<section
-  class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
-  role="presentation"
-  data-testid="user-message-history-overlay"
+<Modal
+  title={`Message history · ${targetDisplayName}`}
+  label={`Message history for ${targetDisplayName}`}
+  size="lg"
+  testid="user-message-history-panel"
+  onclose={() => onClose?.()}
 >
-  <div
-    class="flex h-[min(80vh,720px)] w-full max-w-2xl min-h-0 flex-col rounded-md border border-border bg-card p-4 shadow-xl"
-    role="dialog"
-    aria-modal="true"
-    aria-label={`Message history for ${targetDisplayName}`}
-    data-testid="user-message-history-panel"
-  >
-    <header class="mb-3 flex items-center justify-between gap-2">
-      <h3 class="text-sm font-semibold text-foreground">
-        Message history · {targetDisplayName}
-      </h3>
-      <button
-        type="button"
-        class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-        onclick={() => onClose?.()}
-        data-testid="user-message-history-close"
-      >
-        Close
-      </button>
-    </header>
-
-    <div class="mb-3 grid grid-cols-1 gap-2 md:grid-cols-3">
-      <label class="space-y-1 text-xs text-muted-foreground">
-        <span>Channel slug</span>
-        <input
-          class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          type="text"
-          bind:value={channelSlugFilter}
-          placeholder="general"
-          data-testid="user-message-history-filter-channel"
-        />
-      </label>
-      <label class="space-y-1 text-xs text-muted-foreground">
-        <span>From (RFC3339)</span>
-        <input
-          class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          type="text"
-          bind:value={fromFilter}
-          placeholder="2026-03-01T00:00:00Z"
-          data-testid="user-message-history-filter-from"
-        />
-      </label>
-      <label class="space-y-1 text-xs text-muted-foreground">
-        <span>To (RFC3339)</span>
-        <input
-          class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          type="text"
-          bind:value={toFilter}
-          placeholder="2026-03-02T00:00:00Z"
-          data-testid="user-message-history-filter-to"
-        />
-      </label>
-    </div>
-
-    {#if errorMessage}
-      <p
-        class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-        role="alert"
-        data-testid="user-message-history-error"
-      >
-        {errorMessage}
-      </p>
-    {/if}
-
-    {#if loading && entries.length === 0}
-      <p class="text-xs text-muted-foreground" data-testid="user-message-history-loading">
-        Loading user message history…
-      </p>
-    {:else if entries.length === 0}
-      <p class="text-xs text-muted-foreground" data-testid="user-message-history-empty">
-        No messages found for this user.
-      </p>
-    {:else}
-      <div
-        class="relative min-h-0 flex-1 overflow-y-auto"
-        bind:this={listViewport}
-        onscroll={handleScroll}
-        data-testid="user-message-history-scroll"
-      >
-        <div class="relative" style={`height: ${totalHeight}px;`}>
-          {#each visibleRows as row (row.entry.id)}
-            <div
-              class="absolute inset-x-0 px-0.5"
-              style={`top: ${row.top}px; height: ${HISTORY_ROW_HEIGHT}px;`}
-            >
-              <button
-                type="button"
-                class="flex h-full w-full flex-col items-start gap-1 rounded-md border border-border/60 bg-background/30 px-3 py-2 text-left hover:bg-muted/60"
-                onclick={() => openMessage(row.entry)}
-                data-testid={`user-message-history-row-${row.entry.id}`}
-              >
-                <span class="text-xs font-medium text-foreground">
-                  #{row.entry.channelName}
-                  <span class="text-muted-foreground">({row.entry.channelSlug})</span>
-                </span>
-                <span class="line-clamp-2 text-xs text-foreground">
-                  {row.entry.content || '(no content)'}
-                </span>
-                <span class="text-[11px] text-muted-foreground">
-                  {formatTimestamp(row.entry.createdAt)}
-                </span>
-              </button>
-            </div>
-          {/each}
-        </div>
-        {#if loadingMore}
-          <p
-            class="py-2 text-center text-xs text-muted-foreground"
-            data-testid="user-message-history-loading-more"
-          >
-            Loading more…
-          </p>
-        {/if}
-      </div>
-    {/if}
+  <div class="mb-3 grid grid-cols-1 gap-2 md:grid-cols-3">
+    <label class="space-y-1 text-xs text-muted-foreground">
+      <span>Channel slug</span>
+      <input
+        class="field field-sm"
+        type="text"
+        bind:value={channelSlugFilter}
+        placeholder="general"
+        data-testid="user-message-history-filter-channel"
+      />
+    </label>
+    <label class="space-y-1 text-xs text-muted-foreground">
+      <span>From (RFC3339)</span>
+      <input
+        class="field field-sm"
+        type="text"
+        bind:value={fromFilter}
+        placeholder="2026-03-01T00:00:00Z"
+        data-testid="user-message-history-filter-from"
+      />
+    </label>
+    <label class="space-y-1 text-xs text-muted-foreground">
+      <span>To (RFC3339)</span>
+      <input
+        class="field field-sm"
+        type="text"
+        bind:value={toFilter}
+        placeholder="2026-03-02T00:00:00Z"
+        data-testid="user-message-history-filter-to"
+      />
+    </label>
   </div>
-</section>
+
+  {#if errorMessage}
+    <p
+      class="notice notice-error mb-3"
+      role="alert"
+      data-testid="user-message-history-error"
+    >
+      {errorMessage}
+    </p>
+  {/if}
+
+  {#if loading && entries.length === 0}
+    <p class="text-xs text-muted-foreground" data-testid="user-message-history-loading">
+      Loading user message history…
+    </p>
+  {:else if entries.length === 0}
+    <p class="text-xs text-muted-foreground" data-testid="user-message-history-empty">
+      No messages found for this user.
+    </p>
+  {:else}
+    <div
+      class="relative h-[50dvh] overflow-y-auto"
+      bind:this={listViewport}
+      onscroll={handleScroll}
+      data-testid="user-message-history-scroll"
+    >
+      <div class="relative" style:height={`${totalHeight}px`}>
+        {#each visibleRows as row (row.entry.id)}
+          <div
+            class="absolute inset-x-0 px-0.5"
+            style:top={`${row.top}px`}
+              style:height={`${HISTORY_ROW_HEIGHT}px`}
+          >
+            <button
+              type="button"
+              class="flex h-full w-full flex-col items-start gap-1 rounded-lg px-3 py-2 text-left hover:bg-white/6"
+              onclick={() => openMessage(row.entry)}
+              data-testid={`user-message-history-row-${row.entry.id}`}
+            >
+              <span class="text-xs font-medium text-foreground">
+                #{row.entry.channelName}
+                <span class="text-muted-foreground">({row.entry.channelSlug})</span>
+              </span>
+              <span class="line-clamp-2 text-xs text-foreground">
+                {row.entry.content || '(no content)'}
+              </span>
+              <span class="text-[11px] text-muted-foreground">
+                {formatTimestamp(row.entry.createdAt)}
+              </span>
+            </button>
+          </div>
+        {/each}
+      </div>
+      {#if loadingMore}
+        <p
+          class="py-2 text-center text-xs text-muted-foreground"
+          data-testid="user-message-history-loading-more"
+        >
+          Loading more…
+        </p>
+      {/if}
+    </div>
+  {/if}
+</Modal>

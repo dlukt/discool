@@ -1,5 +1,5 @@
 import { ApiError, setSessionToken, setUnauthorizedHandler } from '$lib/api'
-
+import { invalidateMedia } from '$lib/media.svelte'
 import {
   clearStoredIdentity,
   decryptSecretKey,
@@ -438,6 +438,7 @@ export const identityState = $state({
     }
     if (avatarFile) {
       nextUser = await uploadAvatarApi(avatarFile)
+      invalidateMedia(nextUser.avatarUrl)
       identityState.setSessionUser(nextUser)
     }
     return nextUser

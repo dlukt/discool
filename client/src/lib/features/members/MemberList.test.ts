@@ -427,8 +427,8 @@ describe('MemberList', () => {
 
     expect(getByTestId('role-group-role-manager')).toBeInTheDocument()
     expect(getByTestId('role-group-role-helper')).toBeInTheDocument()
-    expect(getByText('Role Manager (1)')).toBeInTheDocument()
-    expect(getByText('Invite Helper (2)')).toBeInTheDocument()
+    expect(getByText('Role Manager — 1')).toBeInTheDocument()
+    expect(getByText('Invite Helper — 2')).toBeInTheDocument()
 
     const helperOnline = getByTestId('member-row-user-helper-online')
     const helperOffline = getByTestId('member-row-user-helper-offline')
@@ -442,11 +442,11 @@ describe('MemberList', () => {
 
     expect(
       getByTestId('member-status-dot-user-helper-online').className,
-    ).toContain('bg-emerald-500')
+    ).toContain('bg-positive')
     expect(
       getByTestId('member-status-dot-user-helper-offline').className,
-    ).toContain('bg-muted-foreground')
-    expect(getByText('@alpha-helper · Online')).toBeInTheDocument()
+    ).not.toContain('bg-positive')
+    expect(helperOnline).toHaveAttribute('title', '@alpha-helper · Online')
   })
 
   it('opens popover from keyboard shortcut and preserves delegated role assignment flow', async () => {
@@ -514,6 +514,8 @@ describe('MemberList', () => {
     expect(
       getByRole('dialog', { name: 'Mute General User' }),
     ).toBeInTheDocument()
+    // The profile popover makes way for the dialog it opened.
+    expect(queryByRole('button', { name: 'Send DM' })).not.toBeInTheDocument()
     await fireEvent.input(getByTestId('mute-reason-input'), {
       target: { value: 'cooldown' },
     })
@@ -528,6 +530,7 @@ describe('MemberList', () => {
       })
     })
 
+    await fireEvent.click(getByTestId('member-row-user-default'))
     await fireEvent.click(getByRole('button', { name: 'Send DM' }))
 
     expect(dmIntentHandler).toHaveBeenCalledTimes(1)
@@ -538,6 +541,7 @@ describe('MemberList', () => {
       },
     })
 
+    await fireEvent.click(getByTestId('member-row-user-default'))
     await fireEvent.click(getByRole('button', { name: 'View message history' }))
     await waitFor(() => {
       expect(moderationApi.fetchUserMessageHistory).toHaveBeenCalledWith(
@@ -758,7 +762,7 @@ describe('MemberList', () => {
       target: { value: '7d' },
     })
     const submitButton = getByTestId('ban-submit-button')
-    expect(submitButton.className).toContain('bg-destructive')
+    expect(submitButton).toHaveClass('btn-danger')
     await fireEvent.click(submitButton)
 
     await waitFor(() => {
@@ -851,6 +855,6 @@ describe('MemberList', () => {
     await fireEvent.scroll(scroll)
 
     expect(queryByTestId('member-row-bulk-0')).not.toBeInTheDocument()
-    expect(getByTestId('member-row-bulk-35')).toBeInTheDocument()
+    expect(getByTestId('member-row-bulk-50')).toBeInTheDocument()
   })
 })

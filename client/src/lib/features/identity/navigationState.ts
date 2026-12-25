@@ -1,6 +1,7 @@
 const LAST_LOCATION_KEY = 'discool-last-location'
 const LAST_VIEWED_CHANNELS_KEY = 'discool-last-viewed-channels'
 const GUILD_ORDER_KEY = 'discool-guild-order'
+const RECOVERY_NUDGE_KEY = 'discool-recovery-nudge-dismissed'
 
 function getLocalStorage(): Storage | null {
   if (typeof window === 'undefined') return null
@@ -8,6 +9,23 @@ function getLocalStorage(): Storage | null {
     return window.localStorage
   } catch {
     return null
+  }
+}
+
+/** Remembers, per user, that the recovery email reminder was dismissed. */
+export function saveRecoveryNudgeDismissed(userId: string): void {
+  try {
+    getLocalStorage()?.setItem(RECOVERY_NUDGE_KEY, userId)
+  } catch {
+    // Best-effort: the reminder simply shows again next time.
+  }
+}
+
+export function isRecoveryNudgeDismissed(userId: string): boolean {
+  try {
+    return getLocalStorage()?.getItem(RECOVERY_NUDGE_KEY) === userId
+  } catch {
+    return false
   }
 }
 

@@ -727,6 +727,22 @@ export const channelState = $state({
     )
   },
 
+  /** Caches a guild's channels without making it the active guild. */
+  prefetchChannels: async (guildSlug: string): Promise<void> => {
+    if (!guildSlug || channelState.cachedChannelsByGuild[guildSlug]) return
+    const [channels, categories] = await Promise.all([
+      listChannelsApi(guildSlug),
+      listCategoriesApi(guildSlug),
+    ])
+    // A regular load may have filled the cache with newer data meanwhile.
+    if (channelState.cachedChannelsByGuild[guildSlug]) return
+    cacheGuildData(
+      guildSlug,
+      applyUnreadFlags(guildSlug, channels, channelState.unreadByChannelKey),
+      categories,
+    )
+  },
+
   orderedChannelsForGuild: (guildSlug: string): Channel[] => {
     const normalizedGuild = guildSlug.trim()
     if (!normalizedGuild) return []

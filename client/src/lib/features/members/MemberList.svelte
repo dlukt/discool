@@ -3,7 +3,11 @@
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
 import { untrack } from 'svelte'
 import { ApiError } from '$lib/api'
-
+import Avatar from '$lib/components/Avatar.svelte'
+import Icon from '$lib/components/Icon.svelte'
+import type { IconName } from '$lib/components/icons'
+import Modal from '$lib/components/Modal.svelte'
+import Popover from '$lib/components/Popover.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
 import {
   ALL_ROLE_PERMISSIONS_BITFLAG,
@@ -71,8 +75,8 @@ type VirtualRow = {
   member?: MemberWithPresence
 }
 
-const GROUP_ROW_HEIGHT = 30
-const MEMBER_ROW_HEIGHT = 56
+const GROUP_ROW_HEIGHT = 40
+const MEMBER_ROW_HEIGHT = 44
 const VIRTUAL_OVERSCAN_PX = 240
 const OWNER_ROLE_COLOR = '#f59e0b'
 const MAX_MUTE_REASON_CHARS = 500
@@ -104,6 +108,7 @@ let loading = $state(false)
 let errorMessage = $state<string | null>(null)
 let statusMessage = $state<string | null>(null)
 let selectedMemberId = $state<string | null>(null)
+let popoverAnchor = $state({ x: 0, y: 0 })
 let assignPanelMemberId = $state<string | null>(null)
 let pendingMemberId = $state<string | null>(null)
 let pendingBlockUserId = $state<string | null>(null)
@@ -320,9 +325,8 @@ function roleName(roleId: string): string {
   return role?.name ?? roleId
 }
 
-function roleSummary(member: GuildMember): string {
-  const roleNames = roleIdsForMember(member).map(roleName)
-  return roleNames.length > 0 ? roleNames.join(', ') : '@everyone'
+function roleColor(roleId: string): string {
+  return roles.find((item) => item.id === roleId)?.color ?? '#99aab5'
 }
 
 function statusLabel(status: PresenceStatus): string {
@@ -332,9 +336,9 @@ function statusLabel(status: PresenceStatus): string {
 }
 
 function statusDotClass(status: PresenceStatus): string {
-  if (status === 'online') return 'bg-emerald-500'
-  if (status === 'idle') return 'bg-amber-400'
-  return 'bg-muted-foreground'
+  if (status === 'online') return 'bg-positive'
+  if (status === 'idle') return 'bg-warning'
+  return 'bg-[#82838b]'
 }
 
 function statusRank(status: PresenceStatus): number {
@@ -460,7 +464,12 @@ function canAssignRoles(member: GuildMember): boolean {
   )
 }
 
-function openMemberPopover(member: GuildMember): void {
+function openMemberPopover(event: Event, member: GuildMember): void {
+  const row = event.currentTarget
+  if (row instanceof HTMLElement) {
+    const { left, top } = row.getBoundingClientRect()
+    popoverAnchor = { x: left - 16, y: top }
+  }
   selectedMemberId = member.userId
   assignPanelMemberId = null
   statusMessage = null
@@ -492,7 +501,7 @@ function toggleAssignPanel(member: GuildMember): void {
 
 function handleMemberContextMenu(event: MouseEvent, member: GuildMember): void {
   event.preventDefault()
-  openMemberPopover(member)
+  openMemberPopover(event, member)
 }
 
 function handleMemberKeydown(event: KeyboardEvent, member: GuildMember): void {
@@ -502,7 +511,7 @@ function handleMemberKeydown(event: KeyboardEvent, member: GuildMember): void {
     (event.shiftKey && event.key === 'F10')
   ) {
     event.preventDefault()
-    openMemberPopover(member)
+    openMemberPopover(event, member)
   }
 }
 
@@ -591,7 +600,7 @@ function triggerSendDm(member: GuildMember): void {
       }),
     )
   }
-  statusMessage = `DM intent opened for ${member.displayName}.`
+  closeMemberPopover()
 }
 
 function resetMuteDialogState(): void {
@@ -599,6 +608,16 @@ function resetMuteDialogState(): void {
   muteCustomMinutes = '60'
   muteReason = ''
   muteSubmitting = false
+}
+
+function openModerationDialog(
+  permission: ModerationPermission,
+  member: GuildMember,
+): void {
+  closeMemberPopover()
+  if (permission === 'MUTE_MEMBERS') openMuteDialog(member)
+  else if (permission === 'KICK_MEMBERS') openKickDialog(member)
+  else if (permission === 'BAN_MEMBERS') openBanDialog(member)
 }
 
 function openMuteDialog(member: GuildMember): void {
@@ -662,6 +681,7 @@ function closeBanDialog(): void {
 
 function openMessageHistory(member: GuildMember): void {
   if (!canViewUserMessageHistory) return
+  closeMemberPopover()
   messageHistoryMemberId = member.userId
   errorMessage = null
   statusMessage = null
@@ -673,6 +693,7 @@ function closeMessageHistory(): void {
 
 function openReportDialog(member: GuildMember): void {
   if (!currentUserId || member.userId === currentUserId) return
+  closeMemberPopover()
   reportDialogMemberId = member.userId
   reportError = null
   errorMessage = null
@@ -958,68 +979,48 @@ $effect(() => {
 })
 </script>
 
-<aside class="flex h-full min-h-0 flex-col bg-card p-4" data-testid="member-list" aria-label="Member list">
-  <h2 class="mb-3 text-sm font-semibold text-foreground">
-    Members
-    <span class="text-xs text-muted-foreground" aria-hidden="true">
-      ({membersWithPresence.length})
-    </span>
-  </h2>
+{#snippet panelTab(panel: MemberSidebarPanel, icon: IconName, label: string)}
+  <button
+    type="button"
+    class={`inline-flex h-8 flex-1 items-center justify-center rounded-md ${
+      activePanel === panel
+        ? 'bg-white/12 text-heading'
+        : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'
+    }`}
+    aria-label={label}
+    aria-pressed={activePanel === panel}
+    title={label}
+    onclick={() => setActivePanel(panel)}
+    data-testid={`member-list-tab-${panel}`}
+  >
+    <Icon name={icon} class="size-4.5" />
+  </button>
+{/snippet}
+
+<section
+  class="flex h-full min-h-0 flex-col"
+  data-testid="member-list"
+  aria-label="Member list"
+>
+  <h2 class="sr-only">Members ({membersWithPresence.length})</h2>
+
+  {#if canViewModerationLog}
+    <div
+      class="mx-2 mt-2 flex gap-0.5 rounded-lg bg-well p-0.5"
+      data-testid="member-list-panel-tabs"
+    >
+      {@render panelTab('members', 'members', 'Members')}
+      {@render panelTab('mod-log', 'history', 'Moderation log')}
+      {@render panelTab('report-queue', 'flag', 'Report queue')}
+    </div>
+  {/if}
 
   {#if statusMessage}
-    <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-300">
-      {statusMessage}
-    </p>
+    <p class="notice notice-success mx-2 mt-2">{statusMessage}</p>
   {/if}
 
   {#if errorMessage}
-    <p
-      class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-      role="alert"
-    >
-      {errorMessage}
-    </p>
-  {/if}
-
-  {#if canViewModerationLog}
-    <div class="mb-3 grid grid-cols-3 gap-2" data-testid="member-list-panel-tabs">
-      <button
-        type="button"
-        class={`rounded-md border px-2 py-1.5 text-xs font-medium ${
-          activePanel === 'members'
-            ? 'border-border bg-muted text-foreground'
-            : 'border-border/60 text-muted-foreground hover:bg-muted/70'
-        }`}
-        onclick={() => setActivePanel('members')}
-        data-testid="member-list-tab-members"
-      >
-        Members
-      </button>
-      <button
-        type="button"
-        class={`rounded-md border px-2 py-1.5 text-xs font-medium ${
-          activePanel === 'mod-log'
-            ? 'border-border bg-muted text-foreground'
-            : 'border-border/60 text-muted-foreground hover:bg-muted/70'
-        }`}
-        onclick={() => setActivePanel('mod-log')}
-        data-testid="member-list-tab-mod-log"
-      >
-        Moderation log
-      </button>
-      <button
-        type="button"
-        class={`rounded-md border px-2 py-1.5 text-xs font-medium ${
-          activePanel === 'report-queue'
-            ? 'border-border bg-muted text-foreground'
-            : 'border-border/60 text-muted-foreground hover:bg-muted/70'
-        }`}
-        onclick={() => setActivePanel('report-queue')}
-        data-testid="member-list-tab-report-queue"
-      >
-        Report queue
-      </button>
-    </div>
+    <p class="notice notice-error mx-2 mt-2" role="alert">{errorMessage}</p>
   {/if}
 
   {#if activePanel === 'mod-log'}
@@ -1027,236 +1028,236 @@ $effect(() => {
   {:else if activePanel === 'report-queue'}
     <ReportQueuePanel activeGuild={activeGuild} />
   {:else if loading && membersWithPresence.length === 0}
-    <p class="text-xs text-muted-foreground">Loading members…</p>
+    <p class="p-4 text-sm text-muted-foreground">Loading members…</p>
   {:else if membersWithPresence.length === 0}
-    <p class="text-xs text-muted-foreground">No members found.</p>
+    <p class="p-4 text-sm text-muted-foreground">No members found.</p>
   {:else}
     <div
-      class="relative min-h-0 flex-1 overflow-y-auto"
+      class="relative min-h-0 flex-1 overflow-y-auto px-2 pt-2"
       bind:this={listViewport}
       onscroll={handleListScroll}
       data-testid="member-list-scroll"
     >
-      <div class="relative" style={`height: ${virtualRows.totalHeight}px;`}>
+      <div class="relative" style:height={`${virtualRows.totalHeight}px`}>
         {#each visibleRows as row (row.id)}
           {#if row.kind === 'group'}
-            <div
-              class="absolute inset-x-0 flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wide"
-              style={`top: ${row.top}px; height: ${row.height}px;`}
-              role="heading"
-              aria-level="3"
+            <h3
+              class="absolute inset-x-0 flex items-end px-2 pb-1 text-sm font-medium text-muted-foreground"
+              style:top={`${row.top}px`}
+              style:height={`${row.height}px`}
               aria-label={`${row.group.name}: ${row.group.members.length} members, ${row.group.onlineCount} online, ${row.group.idleCount} idle, ${row.group.offlineCount} offline`}
               data-testid={`role-group-${row.group.id}`}
             >
-              <span style={`color: ${row.group.color};`}>
-                {row.group.name} ({row.group.members.length})
+              <span class="truncate">
+                {row.group.name} — {row.group.members.length}
               </span>
-              <span class="text-muted-foreground">
-                {row.group.onlineCount} online
-              </span>
-            </div>
+            </h3>
           {:else if row.member}
+            {const member = $derived(row.member)}
             <div
-              class="absolute inset-x-0 px-1"
-              style={`top: ${row.top}px; height: ${row.height}px;`}
+              class="absolute inset-x-0 pb-0.5"
+              style:top={`${row.top}px`}
+              style:height={`${row.height}px`}
             >
               <button
                 type="button"
-                class="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
-                onclick={() => openMemberPopover(row.member!)}
-                oncontextmenu={(event) => handleMemberContextMenu(event, row.member!)}
-                onkeydown={(event) => handleMemberKeydown(event, row.member!)}
-                aria-label={`Open member profile for ${row.member.displayName}, ${statusLabel(row.member.presenceStatus)}`}
-                data-testid={`member-row-${row.member.userId}`}
+                class={`flex h-full w-full items-center gap-3 rounded-lg px-2 text-left hover:bg-white/6 ${
+                  selectedMemberId === member.userId ? 'bg-white/8' : ''
+                } ${member.presenceStatus === 'offline' ? 'opacity-40 hover:opacity-100' : ''}`}
+                onclick={(event) =>
+                  selectedMemberId === member.userId
+                    ? closeMemberPopover()
+                    : openMemberPopover(event, member)}
+                oncontextmenu={(event) => handleMemberContextMenu(event, member)}
+                onkeydown={(event) => handleMemberKeydown(event, member)}
+                aria-label={`Open member profile for ${member.displayName}, ${statusLabel(member.presenceStatus)}`}
+                aria-haspopup="menu"
+                aria-expanded={selectedMemberId === member.userId}
+                title={`@${member.username} · ${statusLabel(member.presenceStatus)}`}
+                data-testid={`member-row-${member.userId}`}
               >
-                <span class="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-black"
-                  style={`background-color: ${row.member.avatarColor ?? row.member.highestRoleColor};`}
-                >
-                  {row.member.displayName.slice(0, 1).toUpperCase()}
+                <span class="relative">
+                  <Avatar
+                    name={member.displayName}
+                    color={member.avatarColor ?? member.highestRoleColor}
+                  />
                   <span
-                    class={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-card ${statusDotClass(row.member.presenceStatus)}`}
-                    data-testid={`member-status-dot-${row.member.userId}`}
+                    class={`absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full border-[3px] border-background ${statusDotClass(member.presenceStatus)}`}
+                    data-testid={`member-status-dot-${member.userId}`}
                   ></span>
                 </span>
-                <span class="min-w-0 flex-1">
-                  <span
-                    class="block truncate font-medium"
-                    style={`color: ${row.member.highestRoleColor}`}
-                    data-testid={`member-display-name-${row.member.userId}`}
-                  >
-                    {row.member.displayName}
-                  </span>
-                  <span class="block truncate text-xs text-muted-foreground">
-                    @{row.member.username} · {statusLabel(row.member.presenceStatus)}
-                  </span>
+                <span
+                  class="min-w-0 flex-1 truncate text-base font-medium"
+                  style:color={member.highestRoleColor}
+                  data-testid={`member-display-name-${member.userId}`}
+                >
+                  {member.displayName}
                 </span>
+                {#if member.isOwner}
+                  <Icon name="crown" class="size-4 text-warning" />
+                  <span class="sr-only">Guild owner</span>
+                {/if}
               </button>
             </div>
           {/if}
         {/each}
       </div>
     </div>
+  {/if}
+</section>
 
-    {#if selectedMember}
-      <div
-        class="mt-3 rounded-md border border-border bg-muted/30 p-3 text-xs text-foreground"
-        role="menu"
-        aria-label={`Profile actions for ${selectedMember.displayName}`}
-      >
-        <div class="mb-3 flex items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-2">
+{#if activePanel === 'members' && selectedMember}
+  {const member = $derived(selectedMember)}
+  {const isSelf = $derived(member.userId === currentUserId)}
+  <Popover
+    x={popoverAnchor.x}
+    y={popoverAnchor.y}
+    align="end"
+    label={`Profile actions for ${member.displayName}`}
+    class="w-[300px] max-w-[calc(100vw-1rem)]"
+    onclose={closeMemberPopover}
+  >
+    <div
+      class="h-16"
+      style:background-color={member.avatarColor ?? member.highestRoleColor}
+    ></div>
+    <div class="px-4 pb-4">
+      <span class="relative -mt-10 mb-2 inline-block">
+        <Avatar
+          name={member.displayName}
+          color={member.avatarColor ?? member.highestRoleColor}
+          size="lg"
+          class="border-[6px] border-popover bg-clip-padding"
+        />
+        <span
+          class={`absolute right-1 bottom-1 size-5 rounded-full border-4 border-popover ${statusDotClass(member.presenceStatus)}`}
+        ></span>
+      </span>
+      <p class="truncate text-xl font-bold text-heading">{member.displayName}</p>
+      <p class="truncate text-sm">
+        @{member.username} · {statusLabel(member.presenceStatus)}
+      </p>
+
+      <div class="mt-3 flex flex-wrap gap-1" aria-label="Roles" role="group">
+        {#each roleIdsForMember(member) as roleId (roleId)}
+          <span
+            class="inline-flex h-6 items-center gap-1.5 rounded-md bg-white/8 px-2 text-xs font-medium"
+          >
             <span
-              class="inline-flex h-9 w-9 items-center justify-center rounded-full text-sm font-semibold text-black"
-              style={`background-color: ${selectedMember.avatarColor ?? selectedMember.highestRoleColor};`}
-            >
-              {selectedMember.displayName.slice(0, 1).toUpperCase()}
-            </span>
-            <div class="min-w-0">
-              <p class="truncate text-sm font-semibold">{selectedMember.displayName}</p>
-              <p class="truncate text-muted-foreground">@{selectedMember.username}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-            onclick={closeMemberPopover}
+              class="size-3 rounded-full"
+              style:background-color={roleColor(roleId)}
+            ></span>
+            {roleName(roleId)}
+          </span>
+        {/each}
+        {#if roleIdsForMember(member).length === 0}
+          <span
+            class="inline-flex h-6 items-center rounded-md bg-white/8 px-2 text-xs font-medium"
           >
-            Close
-          </button>
-        </div>
-
-        <p class="mb-2 text-muted-foreground">
-          Roles: {roleSummary(selectedMember)}
-        </p>
-
-        <div class="mb-3 flex flex-wrap gap-1">
-          {#each roleIdsForMember(selectedMember) as roleId (roleId)}
-            <span class="rounded-full bg-card px-2 py-0.5 text-[11px]">
-              {roleName(roleId)}
-            </span>
-          {/each}
-          {#if roleIdsForMember(selectedMember).length === 0}
-            <span class="rounded-full bg-card px-2 py-0.5 text-[11px]">@everyone</span>
-          {/if}
-        </div>
-
-        <div class="mb-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-            onclick={() => triggerSendDm(selectedMember)}
-          >
-            Send DM
-          </button>
-
-          {#if selectedMember.userId !== currentUserId}
-            <button
-              type="button"
-              class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-              onclick={() => openReportDialog(selectedMember)}
-              disabled={reportSubmitting}
-              data-testid="report-user-button"
-            >
-              Report user
-            </button>
-            <button
-              type="button"
-              class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-              onclick={() => void toggleBlockForMember(selectedMember)}
-              disabled={pendingBlockUserId === selectedMember.userId}
-            >
-              {#if pendingBlockUserId === selectedMember.userId}
-                {selectedMemberBlocked ? 'Unblocking...' : 'Blocking...'}
-              {:else}
-                {selectedMemberBlocked ? 'Unblock user' : 'Block user'}
-              {/if}
-            </button>
-          {/if}
-
-          {#if moderationActions.length === 0 && !canViewUserMessageHistory}
-            <span class="rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground">
-              Moderation actions unavailable
-            </span>
-          {:else}
-            {#if canViewUserMessageHistory}
-              <button
-                type="button"
-                class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
-                onclick={() => openMessageHistory(selectedMember)}
-                disabled={selectedMember.userId === currentUserId}
-                data-testid="view-message-history-button"
-              >
-                View message history
-              </button>
-            {/if}
-            {#each moderationActions as action (action.permission)}
-              {#if action.permission === 'MUTE_MEMBERS'}
-                <button
-                  type="button"
-                  class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-                  onclick={() => openMuteDialog(selectedMember)}
-                  disabled={selectedMember.userId === currentUserId}
-                >
-                  Mute member
-                </button>
-              {:else if action.permission === 'KICK_MEMBERS'}
-                <button
-                  type="button"
-                  class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-                  onclick={() => openKickDialog(selectedMember)}
-                  disabled={selectedMember.userId === currentUserId}
-                >
-                  Kick member
-                </button>
-              {:else if action.permission === 'BAN_MEMBERS'}
-                <button
-                  type="button"
-                  class="rounded-md border border-border px-2 py-1 text-xs hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-                  onclick={() => openBanDialog(selectedMember)}
-                  disabled={selectedMember.userId === currentUserId}
-                >
-                  Ban member
-                </button>
-              {/if}
-            {/each}
-          {/if}
-        </div>
-
-        {#if canAssignRoles(selectedMember)}
-          <button
-            type="button"
-            class="mb-2 rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-            onclick={() => toggleAssignPanel(selectedMember)}
-            aria-expanded={assignPanelMemberId === selectedMember.userId}
-          >
-            Assign role
-          </button>
-
-          {#if assignPanelMemberId === selectedMember.userId}
-            <fieldset class="space-y-1" data-testid={`assign-role-panel-${selectedMember.userId}`}>
-              <legend class="mb-1 text-xs text-muted-foreground">
-                Toggle member roles
-              </legend>
-              {#each assignableRoles as role (role.id)}
-                <label class="flex items-center gap-2 rounded px-1 py-1 hover:bg-muted">
-                  <input
-                    type="checkbox"
-                    checked={roleIdsForMember(selectedMember).includes(role.id)}
-                    disabled={pendingMemberId === selectedMember.userId}
-                    onchange={(event) =>
-                      void handleRoleToggle(selectedMember, role, event)}
-                    aria-label={`Toggle ${role.name} for ${selectedMember.displayName}`}
-                  />
-                  <span>{role.name}</span>
-                </label>
-              {/each}
-            </fieldset>
-          {/if}
+            @everyone
+          </span>
         {/if}
       </div>
-    {/if}
-  {/if}
-</aside>
+
+      {#if !isSelf}
+        <button
+          type="button"
+          class="btn btn-primary mt-4 w-full"
+          onclick={() => triggerSendDm(member)}
+        >
+          <Icon name="chat" class="size-4.5" /> Send DM
+        </button>
+      {/if}
+
+      {#if canAssignRoles(member)}
+        <button
+          type="button"
+          class="menu-item mt-2"
+          onclick={() => toggleAssignPanel(member)}
+          aria-expanded={assignPanelMemberId === member.userId}
+        >
+          Assign role
+          <Icon
+            name={assignPanelMemberId === member.userId
+              ? 'chevronDown'
+              : 'chevronRight'}
+            class="size-4"
+          />
+        </button>
+
+        {#if assignPanelMemberId === member.userId}
+          <fieldset
+            class="mb-1 rounded-lg bg-well p-1"
+            data-testid={`assign-role-panel-${member.userId}`}
+          >
+            <legend class="sr-only">Toggle member roles</legend>
+            {#each assignableRoles as role (role.id)}
+              <label class="menu-item cursor-pointer justify-start">
+                <input
+                  type="checkbox"
+                  class="size-4 accent-primary"
+                  checked={roleIdsForMember(member).includes(role.id)}
+                  disabled={pendingMemberId === member.userId}
+                  onchange={(event) => void handleRoleToggle(member, role, event)}
+                  aria-label={`Toggle ${role.name} for ${member.displayName}`}
+                />
+                <span>{role.name}</span>
+              </label>
+            {/each}
+          </fieldset>
+        {/if}
+      {/if}
+
+      {#if !isSelf}
+        <hr class="my-2" />
+        {#if canViewUserMessageHistory}
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => openMessageHistory(member)}
+            data-testid="view-message-history-button"
+          >
+            View message history <Icon name="history" class="size-4.5" />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => void toggleBlockForMember(member)}
+          disabled={pendingBlockUserId === member.userId}
+        >
+          {#if pendingBlockUserId === member.userId}
+            {selectedMemberBlocked ? 'Unblocking...' : 'Blocking...'}
+          {:else}
+            {selectedMemberBlocked ? 'Unblock user' : 'Block user'}
+          {/if}
+          <Icon name="block" class="size-4.5" />
+        </button>
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => openReportDialog(member)}
+          disabled={reportSubmitting}
+          data-testid="report-user-button"
+        >
+          Report user <Icon name="flag" class="size-4.5" />
+        </button>
+        {#if moderationActions.length > 0}
+          <hr class="my-2" />
+          {#each moderationActions as action (action.permission)}
+            <button
+              type="button"
+              class="menu-item menu-item-danger"
+              onclick={() => openModerationDialog(action.permission, member)}
+            >
+              {action.label}
+            </button>
+          {/each}
+        {/if}
+      {/if}
+    </div>
+  </Popover>
+{/if}
 
 <ReportDialog
   open={reportDialogMember !== null}
@@ -1274,230 +1275,160 @@ $effect(() => {
 />
 
 {#if muteDialogMember}
-  <div
-    class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
-    role="presentation"
+  <Modal
+    title={`Mute ${muteDialogMember.displayName}`}
+    testid="mute-dialog"
+    onclose={closeMuteDialog}
   >
-    <div
-      class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Mute ${muteDialogMember.displayName}`}
-      data-testid="mute-dialog"
-    >
-      <header class="mb-3 flex items-center justify-between gap-2">
-        <h3 class="text-sm font-semibold text-foreground">
-          Mute {muteDialogMember.displayName}
-        </h3>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-          onclick={closeMuteDialog}
+    <div class="space-y-4">
+      <label class="block space-y-1.5">
+        <span class="text-sm font-medium">Duration</span>
+        <select
+          class="field"
+          bind:value={muteDurationPreset}
+          data-testid="mute-duration-select"
         >
-          Close
-        </button>
-      </header>
+          {#each MUTE_DURATION_PRESET_OPTIONS as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </label>
 
-      <div class="space-y-3">
-        <label class="block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Duration</span>
-          <select
-            class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            bind:value={muteDurationPreset}
-            data-testid="mute-duration-select"
-          >
-            {#each MUTE_DURATION_PRESET_OPTIONS as option (option.value)}
-              <option value={option.value}>{option.label}</option>
-            {/each}
-          </select>
+      {#if muteDurationPreset === 'custom'}
+        <label class="block space-y-1.5">
+          <span class="text-sm font-medium">Custom duration (minutes)</span>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            class="field"
+            bind:value={muteCustomMinutes}
+            data-testid="mute-custom-minutes-input"
+          />
         </label>
+      {/if}
 
-        {#if muteDurationPreset === 'custom'}
-          <label class="block space-y-1 text-xs text-muted-foreground">
-            <span class="font-medium text-foreground">Custom duration (minutes)</span>
-            <input
-              type="number"
-              min="1"
-              step="1"
-              class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              bind:value={muteCustomMinutes}
-              data-testid="mute-custom-minutes-input"
-            />
-          </label>
-        {/if}
-
-        <label class="block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Reason</span>
-          <textarea
-            class="min-h-[84px] w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            maxlength={MAX_MUTE_REASON_CHARS}
-            bind:value={muteReason}
-            data-testid="mute-reason-input"
-          ></textarea>
-        </label>
-
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
-            onclick={closeMuteDialog}
-            disabled={muteSubmitting}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void submitMute()}
-            disabled={muteSubmitting}
-            data-testid="mute-submit-button"
-          >
-            {muteSubmitting ? 'Muting...' : 'Mute member'}
-          </button>
-        </div>
-      </div>
+      <label class="block space-y-1.5">
+        <span class="text-sm font-medium">Reason</span>
+        <textarea
+          class="field min-h-24"
+          maxlength={MAX_MUTE_REASON_CHARS}
+          bind:value={muteReason}
+          data-testid="mute-reason-input"
+        ></textarea>
+      </label>
     </div>
-  </div>
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeMuteDialog}
+        disabled={muteSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void submitMute()}
+        disabled={muteSubmitting}
+        data-testid="mute-submit-button"
+      >
+        {muteSubmitting ? 'Muting...' : 'Mute member'}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if kickDialogMember}
-  <div
-    class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
-    role="presentation"
+  <Modal
+    title={`Kick ${kickDialogMember.displayName}`}
+    description={`This will remove ${kickDialogMember.displayName} from the guild.`}
+    testid="kick-dialog"
+    onclose={closeKickDialog}
   >
-    <div
-      class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Kick ${kickDialogMember.displayName}`}
-      data-testid="kick-dialog"
-    >
-      <header class="mb-3 flex items-center justify-between gap-2">
-        <h3 class="text-sm font-semibold text-foreground">
-          Kick {kickDialogMember.displayName}
-        </h3>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-          onclick={closeKickDialog}
-        >
-          Close
-        </button>
-      </header>
-
-      <div class="space-y-3">
-        <p class="text-xs text-muted-foreground">
-          This will remove {kickDialogMember.displayName} from the guild.
-        </p>
-        <label class="block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Reason</span>
-          <textarea
-            class="min-h-[84px] w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            maxlength={MAX_MUTE_REASON_CHARS}
-            bind:value={kickReason}
-            data-testid="kick-reason-input"
-          ></textarea>
-        </label>
-
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
-            onclick={closeKickDialog}
-            disabled={kickSubmitting}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void submitKick()}
-            disabled={kickSubmitting}
-            data-testid="kick-submit-button"
-          >
-            {kickSubmitting ? 'Kicking...' : 'Kick member'}
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
+    <label class="block space-y-1.5">
+      <span class="text-sm font-medium">Reason</span>
+      <textarea
+        class="field min-h-24"
+        maxlength={MAX_MUTE_REASON_CHARS}
+        bind:value={kickReason}
+        data-testid="kick-reason-input"
+      ></textarea>
+    </label>
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeKickDialog}
+        disabled={kickSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void submitKick()}
+        disabled={kickSubmitting}
+        data-testid="kick-submit-button"
+      >
+        {kickSubmitting ? 'Kicking...' : 'Kick member'}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if banDialogMember}
-  <div
-    class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
-    role="presentation"
+  <Modal
+    title={`Ban ${banDialogMember.displayName}`}
+    description={`This permanently removes ${banDialogMember.displayName} and blocks rejoin while the ban is active.`}
+    testid="ban-dialog"
+    onclose={closeBanDialog}
   >
-    <div
-      class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Ban ${banDialogMember.displayName}`}
-      data-testid="ban-dialog"
-    >
-      <header class="mb-3 flex items-center justify-between gap-2">
-        <h3 class="text-sm font-semibold text-foreground">
-          Ban {banDialogMember.displayName}
-        </h3>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-2 py-1 text-xs hover:opacity-90"
-          onclick={closeBanDialog}
+    <div class="space-y-4">
+      <label class="block space-y-1.5">
+        <span class="text-sm font-medium">Delete recent messages</span>
+        <select
+          class="field"
+          bind:value={banDeleteWindow}
+          data-testid="ban-delete-window-select"
         >
-          Close
-        </button>
-      </header>
-
-      <div class="space-y-3">
-        <p class="text-xs text-muted-foreground">
-          This permanently removes {banDialogMember.displayName} and blocks rejoin while the ban
-          is active.
-        </p>
-        <label class="block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Delete recent messages</span>
-          <select
-            class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            bind:value={banDeleteWindow}
-            data-testid="ban-delete-window-select"
-          >
-            <option value="none">None</option>
-            <option value="1h">1 hour</option>
-            <option value="24h">24 hours</option>
-            <option value="7d">7 days</option>
-          </select>
-        </label>
-        <label class="block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Reason</span>
-          <textarea
-            class="min-h-[84px] w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            maxlength={MAX_MUTE_REASON_CHARS}
-            bind:value={banReason}
-            data-testid="ban-reason-input"
-          ></textarea>
-        </label>
-
-        <div class="flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
-            onclick={closeBanDialog}
-            disabled={banSubmitting}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void submitBan()}
-            disabled={banSubmitting}
-            data-testid="ban-submit-button"
-          >
-            {banSubmitting ? 'Banning...' : 'Ban member'}
-          </button>
-        </div>
-      </div>
+          <option value="none">None</option>
+          <option value="1h">1 hour</option>
+          <option value="24h">24 hours</option>
+          <option value="7d">7 days</option>
+        </select>
+      </label>
+      <label class="block space-y-1.5">
+        <span class="text-sm font-medium">Reason</span>
+        <textarea
+          class="field min-h-24"
+          maxlength={MAX_MUTE_REASON_CHARS}
+          bind:value={banReason}
+          data-testid="ban-reason-input"
+        ></textarea>
+      </label>
     </div>
-  </div>
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeBanDialog}
+        disabled={banSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void submitBan()}
+        disabled={banSubmitting}
+        data-testid="ban-submit-button"
+      >
+        {banSubmitting ? 'Banning...' : 'Ban member'}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 {#if messageHistoryMember}

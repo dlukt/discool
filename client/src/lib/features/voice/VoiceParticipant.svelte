@@ -1,5 +1,8 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import Avatar from '$lib/components/Avatar.svelte'
+import Icon from '$lib/components/Icon.svelte'
 import {
   normalizeParticipantVolumePercent,
   PARTICIPANT_VOLUME_DEFAULT_PERCENT,
@@ -24,10 +27,6 @@ let controlsOpen = $state(false)
 
 let participantName = $derived(
   participant.displayName?.trim() || participant.username,
-)
-
-let avatarInitial = $derived(
-  participantName.trim().charAt(0).toUpperCase() || '?',
 )
 
 let currentVolumePercent = $derived(
@@ -69,92 +68,87 @@ function handleKickFromVoice(): void {
 </script>
 
 <li
-  class="rounded-md border border-border/60 bg-background/60"
+  class="rounded-lg hover:bg-white/4"
   data-testid={`voice-participant-${participant.userId}`}
   aria-label={rowLabel}
 >
   <button
     type="button"
-    class="flex w-full items-center gap-2 px-2 py-1.5 text-left"
+    class="flex w-full items-center gap-3 rounded-lg px-2 py-1 text-left"
     data-testid={`voice-participant-toggle-${participant.userId}`}
     aria-expanded={controlsOpen}
     aria-controls={controlContainerId}
     onclick={toggleControls}
   >
-    <span
-      class={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-black transition-[box-shadow,border-color] ${participant.isSpeaking ? 'border border-cyan-300 shadow-[0_0_0_2px_rgba(103,232,249,0.45)] motion-reduce:shadow-none' : 'border border-border/60'} motion-reduce:transition-none`}
-      style={`background-color: ${participant.avatarColor ?? '#99aab5'};`}
-      aria-hidden="true"
+    <Avatar
+      name={participantName}
+      color={participant.avatarColor}
+      class={`transition-shadow motion-reduce:transition-none ${
+        participant.isSpeaking
+          ? 'shadow-[0_0_0_2px_var(--raised),0_0_0_4px_var(--positive)] motion-reduce:shadow-none motion-reduce:outline-2 motion-reduce:outline-positive'
+          : ''
+      }`}
       data-testid={`voice-participant-avatar-${participant.userId}`}
+    />
+    <span
+      class="min-w-0 flex-1 truncate text-base font-medium"
+      title={`@${participant.username}`}
+      data-testid={`voice-participant-name-${participant.userId}`}
     >
-      {avatarInitial}
+      {participantName}
     </span>
-    <div class="min-w-0 flex-1">
-      <p
-        class="truncate text-sm font-medium text-foreground"
-        data-testid={`voice-participant-name-${participant.userId}`}
-      >
-        {participantName}
-      </p>
-      <p class="truncate text-xs text-muted-foreground">@{participant.username}</p>
-    </div>
-    <span class="inline-flex items-center gap-1 text-xs" aria-hidden="true">
+    <span
+      class="inline-flex items-center gap-2 text-muted-foreground"
+      aria-hidden="true"
+    >
       {#if participant.isMuted}
-        <span
-          class="inline-flex h-5 min-w-5 items-center justify-center rounded border border-amber-500/40 bg-amber-500/10 px-1 text-amber-200"
-          data-testid={`voice-participant-muted-${participant.userId}`}
-        >
-          🔇
+        <span data-testid={`voice-participant-muted-${participant.userId}`}>
+          <Icon name="micOff" class="size-4.5" />
         </span>
       {/if}
       {#if participant.isDeafened}
-        <span
-          class="inline-flex h-5 min-w-5 items-center justify-center rounded border border-amber-500/40 bg-amber-500/10 px-1 text-amber-200"
-          data-testid={`voice-participant-deafened-${participant.userId}`}
-        >
-          🎧✕
+        <span data-testid={`voice-participant-deafened-${participant.userId}`}>
+          <Icon name="headphonesOff" class="size-4.5" />
         </span>
       {/if}
       <span
-        class="rounded border border-border/80 bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+        class="w-10 text-right text-xs tabular-nums"
         data-testid={`voice-participant-volume-label-${participant.userId}`}
       >
         {currentVolumePercent}%
       </span>
+      <Icon name={controlsOpen ? 'chevronDown' : 'chevronRight'} class="size-4" />
     </span>
   </button>
 
   {#if controlsOpen}
     <div
       id={controlContainerId}
-      class="space-y-2 border-t border-border/50 px-2 pb-2 pt-1.5"
+      class="flex items-center gap-3 px-2 pt-1 pb-2"
       data-testid={controlContainerId}
     >
-      <div class="flex items-center gap-2">
-        <label class="sr-only" for={sliderId}>
-          {participantName} volume
-        </label>
-        <input
-          id={sliderId}
-          type="range"
-          min="0"
-          max="200"
-          step="5"
-          value={currentVolumePercent}
-          class="h-2 w-full cursor-pointer accent-primary"
-          aria-label={`${participantName} volume`}
-          aria-valuemin={0}
-          aria-valuemax={200}
-          aria-valuenow={currentVolumePercent}
-          aria-valuetext={`${currentVolumePercent}%`}
-          data-testid={sliderId}
-          oninput={handleVolumeInput}
-        />
-      </div>
+      <Icon name="volume" class="size-4.5 text-muted-foreground" />
+      <label class="sr-only" for={sliderId}>{participantName} volume</label>
+      <input
+        id={sliderId}
+        type="range"
+        min="0"
+        max="200"
+        step="5"
+        value={currentVolumePercent}
+        class="h-2 min-w-0 flex-1 cursor-pointer accent-primary"
+        aria-label={`${participantName} volume`}
+        aria-valuemin={0}
+        aria-valuemax={200}
+        aria-valuenow={currentVolumePercent}
+        aria-valuetext={`${currentVolumePercent}%`}
+        data-testid={sliderId}
+        oninput={handleVolumeInput}
+      />
       {#if showKickPlaceholder}
         <button
           type="button"
-          class="rounded border border-destructive/70 bg-destructive/10 px-2 py-1 text-xs text-destructive hover:opacity-90"
+          class="btn btn-danger btn-sm"
           data-testid={`voice-participant-kick-${participant.userId}`}
           onclick={handleKickFromVoice}
         >

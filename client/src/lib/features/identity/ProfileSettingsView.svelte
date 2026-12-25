@@ -1,5 +1,9 @@
 <script lang="ts">
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+
 import { ApiError } from '$lib/api'
+import MediaImage from '$lib/components/MediaImage.svelte'
+import Modal from '$lib/components/Modal.svelte'
 import { toastState } from '$lib/feedback/toastStore.svelte'
 
 import { blockState } from './blockStore.svelte'
@@ -404,25 +408,26 @@ async function unblockFromSettings(userId: string, displayName: string) {
 </script>
 
 {#if !sessionUser}
-  <div class="mx-auto w-full max-w-xl rounded-lg border border-border bg-card p-6">
+  <div>
     <p class="text-sm text-muted-foreground">Sign in to manage your profile settings.</p>
   </div>
 {:else}
-  <div class="mx-auto w-full max-w-xl rounded-lg border border-border bg-card p-6">
-    <header class="mb-5 space-y-1">
-      <h2 class="text-2xl font-semibold tracking-tight">Profile settings</h2>
+  <div class="space-y-10">
+    <div class="space-y-5">
+    <header class="space-y-1">
+      <h2 class="text-xl font-bold text-heading">Profile settings</h2>
       <p class="text-sm text-muted-foreground">
         Update your public display name and avatar appearance.
       </p>
     </header>
 
     {#if statusMessage}
-      <p class="mb-4 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+      <p class="notice notice-success">
         {statusMessage}
       </p>
     {/if}
     {#if errorMessage}
-      <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+      <p class="notice notice-error" role="alert">
         {errorMessage}
       </p>
     {/if}
@@ -433,18 +438,14 @@ async function unblockFromSettings(userId: string, displayName: string) {
         <input
           id="display-name"
           type="text"
-          class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-            displayNameError
-              ? 'border-destructive focus:ring-destructive'
-              : 'border-input focus:ring-ring'
-          }`}
+          class={`field ${displayNameError ? 'field-invalid' : ''}`}
           bind:value={displayName}
           onblur={onDisplayNameBlur}
           maxlength={64}
           autocomplete="nickname"
         />
         {#if displayNameError}
-          <p class="text-sm text-destructive">{displayNameError}</p>
+          <p class="text-sm text-danger">{displayNameError}</p>
         {/if}
       </div>
 
@@ -484,7 +485,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
             <button
               type="button"
               class={`h-8 w-8 rounded-full border ${
-                avatarColor === color.value ? 'border-fire ring-2 ring-fire' : 'border-border'
+                avatarColor === color.value ? 'border-white ring-2 ring-white' : 'border-border'
               } ${color.className}`}
               aria-label={`Select ${color.name}`}
               aria-pressed={avatarColor === color.value}
@@ -501,24 +502,24 @@ async function unblockFromSettings(userId: string, displayName: string) {
             id="avatar-file"
             type="file"
             accept="image/png,image/jpeg,image/webp"
-            class="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-2 file:text-sm file:font-medium"
+            class="file-field"
             onchange={onAvatarFileChange}
           />
           {#if avatarError}
-            <p class="text-sm text-destructive">{avatarError}</p>
+            <p class="text-sm text-danger">{avatarError}</p>
           {/if}
         </div>
       {/if}
 
-      <div class="space-y-3 rounded-md border border-border bg-muted p-4">
+      <div class="space-y-3 rounded-lg bg-raised p-4">
         <p class="text-sm font-medium">Avatar preview</p>
         {#if avatarMode === 'image' && previewUrl}
           <img src={previewUrl} alt="Avatar preview" class="h-16 w-16 rounded-full object-cover" />
         {:else if avatarMode === 'image' && sessionUser.avatarUrl}
-          <img
+          <MediaImage
             src={sessionUser.avatarUrl}
             alt="Avatar preview"
-            class="h-16 w-16 rounded-full object-cover"
+            class="size-16 rounded-full object-cover"
           />
         {:else}
           <div
@@ -545,16 +546,17 @@ async function unblockFromSettings(userId: string, displayName: string) {
 
       <button
         type="submit"
-        class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+        class="btn btn-primary"
         disabled={saving}
       >
         {saving ? 'Saving...' : 'Save profile'}
       </button>
     </form>
+    </div>
 
-    <section class="mt-6 rounded-md border border-border bg-muted p-4">
+    <section class="border-t pt-8">
       <header class="mb-3 space-y-1">
-        <h3 class="text-sm font-semibold">Recovery email (optional)</h3>
+        <h3 class="text-lg font-bold text-heading">Recovery email (optional)</h3>
         <p class="text-sm text-muted-foreground">
           Add an email so this identity can be recovered later if browser storage is lost.
         </p>
@@ -569,12 +571,12 @@ async function unblockFromSettings(userId: string, displayName: string) {
       </p>
 
       {#if recoveryStatusMessage}
-        <p class="mt-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+        <p class="notice notice-success mt-3">
           {recoveryStatusMessage}
         </p>
       {/if}
       {#if recoveryErrorMessage}
-        <p class="mt-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+        <p class="notice notice-error mt-3" role="alert">
           {recoveryErrorMessage}
         </p>
       {/if}
@@ -582,7 +584,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
       <form class="mt-3 flex flex-col gap-3 sm:flex-row" onsubmit={onRecoverySubmit} novalidate>
         <input
           type="email"
-          class="w-full rounded-md border border-input bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-ring"
+          class="field"
           bind:value={recoveryEmailInput}
           placeholder="name@example.com"
           autocomplete="email"
@@ -590,7 +592,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
         />
         <button
           type="submit"
-          class="inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          class="btn btn-primary"
           disabled={recoverySending || identityState.recoveryEmailLoading}
         >
           {recoverySending || identityState.recoveryEmailLoading
@@ -600,21 +602,21 @@ async function unblockFromSettings(userId: string, displayName: string) {
       </form>
     </section>
 
-    <section class="mt-6 rounded-md border border-border bg-muted p-4">
+    <section class="border-t pt-8">
       <header class="mb-3 space-y-1">
-        <h3 class="text-sm font-semibold">Privacy</h3>
+        <h3 class="text-lg font-bold text-heading">Privacy</h3>
         <p class="text-sm text-muted-foreground">
           Export your personal data as a JSON file or permanently delete your account from this instance.
         </p>
       </header>
 
       {#if exportProgressVisible}
-        <p class="mb-3 rounded-md border border-border bg-background p-3 text-sm text-muted-foreground">
+        <p class="mb-3 text-sm text-muted-foreground">
           Preparing your data export...
         </p>
       {/if}
       {#if exportErrorMessage}
-        <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+        <p class="notice notice-error mb-3" role="alert">
           {exportErrorMessage}
         </p>
       {/if}
@@ -622,7 +624,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
       <form onsubmit={onDataExportSubmit} novalidate>
         <button
           type="submit"
-          class="inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          class="btn btn-primary"
           disabled={exportingData}
         >
           {#if exportingData}
@@ -633,14 +635,14 @@ async function unblockFromSettings(userId: string, displayName: string) {
         </button>
       </form>
 
-      <div class="mt-4 rounded-md border border-destructive/40 bg-destructive/10 p-3">
-        <h4 class="text-sm font-semibold text-destructive">Danger zone</h4>
+      <div class="mt-6 rounded-lg border border-destructive/40 p-4">
+        <h4 class="text-sm font-semibold text-danger">Danger zone</h4>
         <p class="mt-1 text-sm text-muted-foreground">
           Permanently delete this account from this instance.
         </p>
         <button
           type="button"
-          class="mt-3 inline-flex items-center justify-center rounded-md bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          class="btn btn-danger mt-3"
           onclick={openDeleteDialog}
         >
           Delete my account
@@ -648,21 +650,21 @@ async function unblockFromSettings(userId: string, displayName: string) {
       </div>
     </section>
 
-    <section class="mt-6 rounded-md border border-border bg-muted p-4">
+    <section class="border-t pt-8">
       <header class="mb-3 space-y-1">
-        <h3 class="text-sm font-semibold">Blocked users</h3>
+        <h3 class="text-lg font-bold text-heading">Blocked users</h3>
         <p class="text-sm text-muted-foreground">
           Manage users you have blocked. Blocking only affects your own view.
         </p>
       </header>
 
       {#if blockActionStatusMessage}
-        <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
+        <p class="notice notice-success mb-3">
           {blockActionStatusMessage}
         </p>
       {/if}
       {#if blockActionErrorMessage}
-        <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+        <p class="notice notice-error mb-3" role="alert">
           {blockActionErrorMessage}
         </p>
       {/if}
@@ -672,7 +674,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
       {:else}
         <ul class="space-y-2">
           {#each blockedUsers as blockedUser}
-            <li class="flex flex-col gap-2 rounded-md border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+            <li class="flex flex-col gap-2 rounded-lg bg-raised p-3 sm:flex-row sm:items-center sm:justify-between">
               <div class="min-w-0">
                 <p class="truncate text-sm font-medium text-foreground">
                   {blockedUser.displayName}
@@ -686,7 +688,7 @@ async function unblockFromSettings(userId: string, displayName: string) {
               </div>
               <button
                 type="button"
-                class="inline-flex items-center justify-center rounded-md border border-input px-3 py-1.5 text-xs font-medium text-foreground hover:bg-background disabled:cursor-not-allowed disabled:opacity-60"
+                class="btn btn-secondary btn-sm"
                 disabled={blockActionPendingUserId === blockedUser.userId}
                 onclick={() =>
                   void unblockFromSettings(
@@ -708,61 +710,51 @@ async function unblockFromSettings(userId: string, displayName: string) {
   </div>
 
   {#if deleteDialogOpen && sessionUser}
-    <div
-      class="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4"
-      role="presentation"
+    <Modal
+      title="Delete my account"
+      label="Delete my account confirmation"
+      description="This will permanently delete your identity and all associated data from this instance. This cannot be undone."
+      testid="delete-account-dialog"
+      onclose={closeDeleteDialog}
     >
-      <div
-        class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-lg"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Delete my account confirmation"
-        data-testid="delete-account-dialog"
-      >
-        <h3 class="text-base font-semibold text-foreground">Delete my account</h3>
-        <p class="mt-2 text-sm text-muted-foreground">
-          This will permanently delete your identity and all associated data from this instance. This cannot be undone.
-        </p>
+      <label class="block space-y-1.5">
+        <span class="text-sm font-medium">
+          Type
+          <code class="rounded-sm bg-well px-1 py-0.5">{sessionUser.username}</code>
+          to confirm
+        </span>
+        <input
+          type="text"
+          class="field"
+          bind:value={deleteConfirmUsername}
+          autocomplete="off"
+          data-testid="delete-account-confirm-input"
+        />
+      </label>
 
-        <label class="mt-3 block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">
-            Type <code class="rounded bg-background px-1 py-0.5">{sessionUser.username}</code> to confirm
-          </span>
-          <input
-            type="text"
-            class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            bind:value={deleteConfirmUsername}
-            autocomplete="off"
-            data-testid="delete-account-confirm-input"
-          />
-        </label>
+      {#if deleteErrorMessage}
+        <p class="mt-2 text-sm text-danger" role="alert">{deleteErrorMessage}</p>
+      {/if}
 
-        {#if deleteErrorMessage}
-          <p class="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive" role="alert">
-            {deleteErrorMessage}
-          </p>
-        {/if}
-
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={closeDeleteDialog}
-            disabled={deletePending}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void confirmDeleteAccount()}
-            disabled={!deleteCanConfirm || deletePending}
-            data-testid="delete-account-confirm-button"
-          >
-            {deletePending ? 'Deleting...' : 'Delete account'}
-          </button>
-        </div>
-      </div>
-    </div>
+      {#snippet footer()}
+        <button
+          type="button"
+          class="btn btn-secondary"
+          onclick={closeDeleteDialog}
+          disabled={deletePending}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger"
+          onclick={() => void confirmDeleteAccount()}
+          disabled={!deleteCanConfirm || deletePending}
+          data-testid="delete-account-confirm-button"
+        >
+          {deletePending ? 'Deleting...' : 'Delete account'}
+        </button>
+      {/snippet}
+    </Modal>
   {/if}
 {/if}

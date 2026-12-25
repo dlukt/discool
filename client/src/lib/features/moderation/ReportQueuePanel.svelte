@@ -223,7 +223,7 @@ $effect(() => {
 })
 </script>
 
-<section class="flex h-full min-h-0 flex-col bg-card p-4" data-testid="report-queue-panel">
+<section class="flex min-h-0 flex-1 flex-col p-3" data-testid="report-queue-panel">
   <div class="mb-3 flex items-center justify-between gap-2">
     <h3 class="text-sm font-semibold text-foreground">Report queue</h3>
     <span class="text-xs text-muted-foreground" data-testid="report-queue-entry-count">
@@ -235,7 +235,7 @@ $effect(() => {
     <label class="space-y-1 text-xs text-muted-foreground">
       <span>Status</span>
       <select
-        class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+        class="field field-sm"
         bind:value={statusFilter}
         data-testid="report-queue-filter-select"
       >
@@ -247,14 +247,14 @@ $effect(() => {
   </div>
 
   {#if statusMessage}
-    <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2 text-xs text-emerald-300">
+    <p class="notice notice-success mb-3">
       {statusMessage}
     </p>
   {/if}
 
   {#if errorMessage}
     <p
-      class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+      class="notice notice-error mb-3"
       role="alert"
       data-testid="report-queue-error"
     >
@@ -284,7 +284,7 @@ $effect(() => {
       {#if hasMore}
         <button
           type="button"
-          class="w-full rounded-md border border-border px-3 py-2 text-xs text-muted-foreground hover:bg-muted"
+          class="btn btn-secondary btn-sm w-full"
           onclick={() => void loadQueue(false)}
           disabled={loadingMore}
           data-testid="report-queue-load-more"

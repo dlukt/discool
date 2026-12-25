@@ -1,9 +1,14 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
 import { goto } from '@mateothegreat/svelte5-router'
 import { onMount, tick, untrack } from 'svelte'
 
 import { ApiError } from '$lib/api'
+import Avatar from '$lib/components/Avatar.svelte'
+import Icon from '$lib/components/Icon.svelte'
+import Modal from '$lib/components/Modal.svelte'
+import Popover from '$lib/components/Popover.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
 import {
   GUILD_PERMISSION_CATALOG,
@@ -24,11 +29,38 @@ import type {
 type Props = {
   activeGuild: string
   activeChannel: string
+  onInvitePeople?: () => void
+  onOpenGuildSettings?: () => void
 }
+
+type MenuAnchor = { x: number; y: number }
 
 type PermissionOverrideState = 'allow' | 'deny' | 'inherit'
 
-let { activeGuild, activeChannel }: Props = $props()
+const PERMISSION_CHOICES: Array<{
+  state: PermissionOverrideState
+  label: string
+  selectedClass: string
+}> = [
+  {
+    state: 'deny',
+    label: 'Deny',
+    selectedClass: 'bg-destructive text-white',
+  },
+  {
+    state: 'inherit',
+    label: 'Inherit',
+    selectedClass: 'bg-white/15 text-heading',
+  },
+  {
+    state: 'allow',
+    label: 'Allow',
+    selectedClass: 'bg-[#2d7d46] text-white',
+  },
+]
+
+let { activeGuild, activeChannel, onInvitePeople, onOpenGuildSettings }: Props =
+  $props()
 
 let guild = $derived(guildState.bySlug(activeGuild))
 let guildLabel = $derived(guild?.name ?? activeGuild)
@@ -66,6 +98,8 @@ let canManageChannels = $derived(
         manageChannelsPermission,
       )),
 )
+let isOwner = $derived(Boolean(guild?.isOwner))
+let hasGuildMenu = $derived(isOwner || canManageChannels)
 let channels = $derived(channelState.channels)
 let categories = $derived(channelState.categories)
 let loadingChannels = $derived(
@@ -82,7 +116,6 @@ let createCategorySlug = $state<string | null>(null)
 let createNameError = $state<string | null>(null)
 let createError = $state<string | null>(null)
 let createSubmitting = $state(false)
-let createTrigger = $state<HTMLButtonElement | null>(null)
 let createNameInput = $state<HTMLInputElement | null>(null)
 
 let categoryCreateDialogOpen = $state(false)
@@ -90,11 +123,22 @@ let categoryCreateName = $state('')
 let categoryCreateNameError = $state<string | null>(null)
 let categoryCreateError = $state<string | null>(null)
 let categoryCreateSubmitting = $state(false)
-let categoryCreateTrigger = $state<HTMLButtonElement | null>(null)
 let categoryCreateNameInput = $state<HTMLInputElement | null>(null)
 
+let guildMenuAnchor = $state<MenuAnchor | null>(null)
+let menuAnchor = $state<MenuAnchor>({ x: 0, y: 0 })
 let actionMenuSlug = $state<string | null>(null)
 let categoryActionMenuSlug = $state<string | null>(null)
+
+let menuChannel = $derived(
+  channels.find((item) => item.slug === actionMenuSlug) ?? null,
+)
+let menuCategory = $derived(
+  categories.find((item) => item.slug === categoryActionMenuSlug) ?? null,
+)
+let createCategory = $derived(
+  categories.find((item) => item.slug === createCategorySlug) ?? null,
+)
 
 let renameDialogOpen = $state(false)
 let renameTarget = $state<Channel | null>(null)
@@ -249,13 +293,6 @@ function participantDisplayName(participant: {
   return participant.username
 }
 
-function participantInitial(participant: {
-  displayName: string | null
-  username: string
-}): string {
-  return participantDisplayName(participant).charAt(0).toUpperCase() || '?'
-}
-
 function voiceOccupancyLabel(channel: Channel): string {
   const count = voiceParticipantCountForChannel(channel)
   const noun = count === 1 ? 'user' : 'users'
@@ -281,11 +318,9 @@ async function openCreateDialog(categorySlug: string | null = null) {
   createNameInput?.focus()
 }
 
-async function closeCreateDialog() {
+function closeCreateDialog() {
   createDialogOpen = false
   createCategorySlug = null
-  await tick()
-  createTrigger?.focus()
 }
 
 function onCreateNameBlur() {
@@ -307,7 +342,7 @@ async function handleCreateSubmit(event: SubmitEvent) {
       channelType: createType,
       categorySlug: createCategorySlug,
     })
-    await closeCreateDialog()
+    closeCreateDialog()
   } catch (err) {
     createError = messageFromError(err, 'Failed to create channel.')
   } finally {
@@ -324,10 +359,8 @@ async function openCategoryCreateDialog() {
   categoryCreateNameInput?.focus()
 }
 
-async function closeCategoryCreateDialog() {
+function closeCategoryCreateDialog() {
   categoryCreateDialogOpen = false
-  await tick()
-  categoryCreateTrigger?.focus()
 }
 
 function onCategoryCreateNameBlur() {
@@ -347,7 +380,7 @@ async function handleCategoryCreateSubmit(event: SubmitEvent) {
     await channelState.createCategory(activeGuild, {
       name: categoryCreateName.trim(),
     })
-    await closeCategoryCreateDialog()
+    closeCategoryCreateDialog()
   } catch (err) {
     categoryCreateError = messageFromError(err, 'Failed to create category.')
   } finally {
@@ -355,22 +388,45 @@ async function handleCategoryCreateSubmit(event: SubmitEvent) {
   }
 }
 
-function toggleActionMenu(channelSlug: string) {
-  if (actionMenuSlug === channelSlug) {
-    actionMenuSlug = null
-    return
-  }
+function anchorBelow(event: Event): MenuAnchor {
+  const target = event.currentTarget
+  if (!(target instanceof HTMLElement)) return { x: 0, y: 0 }
+  const { left, bottom } = target.getBoundingClientRect()
+  return { x: left, y: bottom + 4 }
+}
+
+function openChannelMenu(channelSlug: string, anchor: MenuAnchor) {
+  menuAnchor = anchor
   actionMenuSlug = channelSlug
   categoryActionMenuSlug = null
 }
 
-function toggleCategoryActionMenu(categorySlug: string) {
-  if (categoryActionMenuSlug === categorySlug) {
-    categoryActionMenuSlug = null
-    return
-  }
+function openCategoryMenu(categorySlug: string, anchor: MenuAnchor) {
+  menuAnchor = anchor
   categoryActionMenuSlug = categorySlug
   actionMenuSlug = null
+}
+
+function toggleActionMenu(event: MouseEvent, channelSlug: string) {
+  if (actionMenuSlug === channelSlug) {
+    closeActionMenu()
+    return
+  }
+  openChannelMenu(channelSlug, anchorBelow(event))
+}
+
+function toggleGuildMenu(event: MouseEvent) {
+  guildMenuAnchor = guildMenuAnchor ? null : anchorBelow(event)
+}
+
+function closeGuildMenu() {
+  guildMenuAnchor = null
+}
+
+/** Runs a menu entry's action after its menu is gone. */
+function fromGuildMenu(action?: () => void) {
+  closeGuildMenu()
+  action?.()
 }
 
 function closeActionMenu() {
@@ -384,15 +440,14 @@ function closeCategoryActionMenu() {
 function handleChannelContextMenu(event: MouseEvent, channelSlug: string) {
   if (!canManageChannels) return
   event.preventDefault()
-  actionMenuSlug = channelSlug
-  categoryActionMenuSlug = null
+  event.stopPropagation()
+  openChannelMenu(channelSlug, { x: event.clientX, y: event.clientY })
 }
 
 function handleCategoryContextMenu(event: MouseEvent, categorySlug: string) {
   if (!canManageChannels) return
   event.preventDefault()
-  categoryActionMenuSlug = categorySlug
-  actionMenuSlug = null
+  openCategoryMenu(categorySlug, { x: event.clientX, y: event.clientY })
 }
 
 async function openRenameDialog(channel: Channel) {
@@ -797,6 +852,8 @@ function handleDragOver(event: DragEvent) {
 async function handleDropOnChannel(event: DragEvent, target: Channel) {
   if (!canManageChannels || !activeGuild) return
   event.preventDefault()
+  // The surrounding category is a drop target too and would append the channel.
+  event.stopPropagation()
 
   const sourceSlug = resolveDraggedSlug(event)
   draggedSlug = null
@@ -877,8 +934,7 @@ function handleChannelKeydown(event: KeyboardEvent, channelSlug: string) {
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     if (!canManageChannels) return
     event.preventDefault()
-    actionMenuSlug = channelSlug
-    categoryActionMenuSlug = null
+    openChannelMenu(channelSlug, anchorBelow(event))
     return
   }
   handleArrowNavigation(event)
@@ -891,8 +947,7 @@ function handleCategoryHeaderKeydown(
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
     if (!canManageChannels) return
     event.preventDefault()
-    categoryActionMenuSlug = category.slug
-    actionMenuSlug = null
+    openCategoryMenu(category.slug, anchorBelow(event))
     return
   }
   if (event.key === 'Enter' || event.key === ' ') {
@@ -914,1126 +969,783 @@ function handleCategoryHeaderKeydown(
 }
 </script>
 
-<aside
-  class="flex h-full min-h-0 flex-col border-r border-border bg-card p-4"
+{#snippet channelRow(channel: Channel)}
+  {const active = $derived(channel.slug === activeChannel)}
+  {const isVoice = $derived(channel.channelType === 'voice')}
+  {const participants = $derived(voiceParticipantsForChannel(channel))}
+  {const overflow = $derived(voiceOverflowCountForChannel(channel))}
+  <li
+    class="group/channel relative"
+    draggable={canManageChannels}
+    ondragstart={(event) => handleDragStart(event, channel.slug)}
+    ondragover={handleDragOver}
+    ondrop={(event) => void handleDropOnChannel(event, channel)}
+    ondragend={handleDragEnd}
+    oncontextmenu={(event) => handleChannelContextMenu(event, channel.slug)}
+    data-testid={`channel-item-${channel.slug}`}
+  >
+    {#if channel.hasUnreadActivity && !active}
+      <span
+        class="absolute top-1/2 -left-2 h-2 w-1 -translate-y-1/2 rounded-r-full bg-heading"
+        aria-hidden="true"
+        data-testid={`channel-unread-dot-${channel.slug}`}
+      ></span>
+    {/if}
+    <div
+      class={`flex h-8 items-center rounded-lg pr-1 ${
+        active
+          ? 'bg-selected text-heading'
+          : channel.hasUnreadActivity
+            ? 'text-heading hover:bg-white/5'
+            : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'
+      }`}
+    >
+      <a
+        class="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2"
+        href={`/${activeGuild}/${channel.slug}`}
+        {@attach routerLink}
+        draggable={false}
+        aria-label={channelAriaLabel(channel)}
+        aria-current={active ? 'page' : undefined}
+        data-has-unread-activity={channel.hasUnreadActivity ? 'true' : 'false'}
+        data-channel-nav="true"
+        onkeydown={(event) => handleChannelKeydown(event, channel.slug)}
+        data-testid={`channel-link-${channel.slug}`}
+      >
+        <span
+          class="text-muted-foreground"
+          data-testid={`channel-icon-${channel.slug}`}
+          data-icon={isVoice ? 'volume' : 'hash'}
+        >
+          <Icon name={isVoice ? 'volume' : 'hash'} />
+        </span>
+        <span class="truncate text-base font-medium">{channel.name}</span>
+        {#if isVoice}
+          <span class="ml-auto inline-flex items-center gap-1 pl-1">
+            <span
+              class="inline-flex -space-x-1.5"
+              data-testid={`channel-voice-avatars-${channel.slug}`}
+            >
+              {#each participants.slice(0, 3) as participant (participant.userId)}
+                <Avatar
+                  name={participantDisplayName(participant)}
+                  color={participant.avatarColor}
+                  size="xs"
+                  class="ring-2 ring-sidebar"
+                  data-testid={`channel-voice-avatar-${channel.slug}-${participant.userId}`}
+                  title={participantDisplayName(participant)}
+                />
+              {/each}
+            </span>
+            {#if overflow > 0}
+              <span
+                class="text-xs"
+                data-testid={`channel-voice-overflow-${channel.slug}`}
+                aria-hidden="true"
+              >
+                +{overflow}
+              </span>
+            {/if}
+            <span
+              class={participants.length > 0
+                ? 'rounded-md bg-well px-1.5 text-xs/5 tabular-nums'
+                : 'sr-only'}
+              data-testid={`channel-voice-count-${channel.slug}`}
+              aria-hidden="true"
+            >
+              {voiceParticipantCountForChannel(channel)}
+            </span>
+            <span
+              class="sr-only"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid={`channel-voice-occupancy-${channel.slug}`}
+            >
+              {voiceOccupancyLabel(channel)}
+            </span>
+          </span>
+        {/if}
+      </a>
+
+      {#if canManageChannels}
+        <button
+          type="button"
+          class={`size-6 items-center justify-center rounded-md hover:text-heading ${
+            active || actionMenuSlug === channel.slug
+              ? 'inline-flex'
+              : 'sr-only group-focus-within/channel:not-sr-only group-focus-within/channel:inline-flex group-hover/channel:not-sr-only group-hover/channel:inline-flex'
+          }`}
+          aria-label={`Open channel actions for ${channel.name}`}
+          title="Channel actions"
+          aria-haspopup="menu"
+          aria-expanded={actionMenuSlug === channel.slug}
+          onclick={(event) => toggleActionMenu(event, channel.slug)}
+        >
+          <Icon name="cog" class="size-4" />
+        </button>
+      {/if}
+    </div>
+  </li>
+{/snippet}
+
+<section
+  class="flex h-full min-h-0 flex-col"
   data-testid="channel-list"
   aria-label="Channel navigation"
 >
-  <div class="mb-3 flex items-center justify-between gap-2">
-    <h2 class="truncate text-sm font-semibold text-foreground">{guildLabel}</h2>
-    {#if canManageChannels}
-      <div class="flex items-center gap-1">
-        <button
-          bind:this={categoryCreateTrigger}
-          type="button"
-          class="inline-flex h-8 items-center justify-center rounded-md border border-border bg-muted px-2 text-xs font-semibold text-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-          aria-label="Create category"
-          onclick={() => void openCategoryCreateDialog()}
-        >
-          Create Category
-        </button>
-        <button
-          bind:this={createTrigger}
-          type="button"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-muted text-lg font-semibold text-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-          aria-label="Create channel"
-          onclick={() => void openCreateDialog(null)}
-        >
-          +
-        </button>
-      </div>
+  <header class="flex h-12 shrink-0 items-center gap-1 border-b px-2">
+    {#if hasGuildMenu}
+      <button
+        type="button"
+        class="flex h-8 min-w-0 items-center gap-1 rounded-lg px-2 hover:bg-white/8"
+        aria-haspopup="menu"
+        aria-expanded={guildMenuAnchor !== null}
+        aria-label={`Guild menu for ${guildLabel}`}
+        onclick={toggleGuildMenu}
+      >
+        <h2 class="truncate text-base font-semibold text-heading">
+          {guildLabel}
+        </h2>
+        <Icon name="chevronDown" class="size-4" />
+      </button>
+    {:else}
+      <h2 class="truncate px-2 text-base font-semibold text-heading">
+        {guildLabel}
+      </h2>
     {/if}
-  </div>
+    {#if isOwner && onInvitePeople}
+      <button
+        type="button"
+        class="icon-btn ml-auto"
+        aria-label="Invite people"
+        title="Invite people"
+        onclick={onInvitePeople}
+      >
+        <Icon name="userPlus" />
+      </button>
+    {/if}
+  </header>
 
   {#if loadError}
-    <p
-      class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-      role="alert"
-    >
-      {loadError}
-    </p>
+    <p class="notice notice-error mx-2 mt-2" role="alert">{loadError}</p>
   {/if}
   {#if reorderError}
-    <p
-      class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
-      role="alert"
-    >
-      {reorderError}
-    </p>
+    <p class="notice notice-error mx-2 mt-2" role="alert">{reorderError}</p>
   {/if}
 
-  <div class="min-h-0 flex-1 overflow-y-auto pr-1" data-testid="channel-list-scroll-area">
+  <div
+    class="min-h-0 flex-1 overflow-y-auto px-2 pb-4"
+    data-testid="channel-list-scroll-area"
+  >
     {#if loadingChannels && channels.length === 0}
-      <p class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">Loading channels...</p>
+      <p class="px-2 py-4 text-sm text-muted-foreground">Loading channels...</p>
     {:else if channels.length === 0 && categories.length === 0}
-      <p class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">No channels yet.</p>
+      <p class="px-2 py-4 text-sm text-muted-foreground">No channels yet.</p>
     {:else}
-      <div class="space-y-3" aria-label="Guild channels">
-        {#each sortedCategories() as category, categoryIndex}
+      <div aria-label="Guild channels" role="group">
+        <section
+          class="pt-3"
+          aria-label="Uncategorized"
+          data-testid="uncategorized-section"
+          ondragover={handleDragOver}
+          ondrop={(event) => void handleDropOnCategory(event, null)}
+        >
+          {#if uncategorizedChannels().length > 0}
+            <ul class="space-y-0.5" aria-label="Uncategorized channels">
+              {#each uncategorizedChannels() as channel (channel.slug)}
+                {@render channelRow(channel)}
+              {/each}
+            </ul>
+          {:else if draggedSlug}
+            <p
+              class="rounded-lg border border-dashed border-white/20 px-2 py-1.5 text-center text-xs text-muted-foreground"
+            >
+              Drop here to remove from category
+            </p>
+          {/if}
+        </section>
+
+        {#each sortedCategories() as category (category.slug)}
           <section
-            class="group rounded-md"
+            class="group/category pt-4"
             role="group"
+            aria-label={category.name}
             data-testid={`category-section-${category.slug}`}
             ondragover={handleDragOver}
             ondrop={(event) => void handleDropOnCategory(event, category.slug)}
             oncontextmenu={(event) => handleCategoryContextMenu(event, category.slug)}
           >
-            <div class="flex items-center gap-1 px-1 py-1">
+            <div class="mb-0.5 flex h-6 items-center pr-1 text-muted-foreground">
               <button
                 type="button"
-                class="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                aria-label={`Toggle category ${category.name.toUpperCase()}`}
+                class="flex h-full min-w-0 items-center gap-1 rounded-md pl-2 text-sm font-medium hover:text-foreground"
+                aria-label={`Toggle category ${category.name}`}
                 aria-expanded={!category.collapsed}
                 data-channel-nav="true"
                 onkeydown={(event) => handleCategoryHeaderKeydown(event, category)}
                 onclick={() => void toggleCategory(category)}
               >
-                <span class="inline-flex w-4 shrink-0 items-center justify-center text-xs" aria-hidden="true">
-                  {category.collapsed ? '▸' : '▾'}
-                </span>
-                <span class="truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {category.name}
-                </span>
+                <span class="truncate">{category.name}</span>
+                <Icon
+                  name={category.collapsed ? 'chevronRight' : 'chevronDown'}
+                  class="size-3.5"
+                />
               </button>
 
               {#if canManageChannels}
                 <button
                   type="button"
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  class="ml-auto inline-flex size-6 items-center justify-center rounded-md hover:text-heading"
                   aria-label={`Create channel in ${category.name}`}
+                  title="Create channel"
                   onclick={() => void openCreateDialog(category.slug)}
                 >
-                  +
-                </button>
-                <button
-                  type="button"
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-base text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  aria-label={`Open category actions for ${category.name}`}
-                  onclick={() => toggleCategoryActionMenu(category.slug)}
-                >
-                  ⋯
+                  <Icon name="plus" class="size-4.5" />
                 </button>
               {/if}
             </div>
 
-            {#if canManageChannels && categoryActionMenuSlug === category.slug}
-              <div
-                class="mb-2 grid gap-1 rounded-md border border-border bg-card p-2"
-                role="menu"
-                aria-label={`Category actions for ${category.name}`}
-              >
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted"
-                  role="menuitem"
-                  onclick={() => void openCategoryRenameDialog(category)}
-                >
-                  Rename category
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-left text-sm text-destructive hover:bg-destructive/10"
-                  role="menuitem"
-                  onclick={() => openDeleteCategoryDialog(category)}
-                >
-                  Delete category
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                  role="menuitem"
-                  onclick={() => void moveCategoryByOffset(category.slug, -1)}
-                  disabled={categoryIndex === 0}
-                >
-                  Move up
-                </button>
-                <button
-                  type="button"
-                  class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                  role="menuitem"
-                  onclick={() => void moveCategoryByOffset(category.slug, 1)}
-                  disabled={categoryIndex === sortedCategories().length - 1}
-                >
-                  Move down
-                </button>
-              </div>
-            {/if}
-
             {#if !category.collapsed}
-              <ul class="space-y-1 pl-2" aria-label={`Channels in ${category.name}`}>
-                {#each channelsForCategory(category.slug) as channel}
-                  {const voiceParticipants = $derived(voiceParticipantsForChannel(channel))}
-                  {const voiceInlineParticipants = $derived(voiceParticipants.slice(0, 3))}
-                  {const voiceOverflow = $derived(voiceOverflowCountForChannel(channel))}
-                  {const voiceCount = $derived(voiceParticipantCountForChannel(channel))}
-                  <li
-                    class="rounded-md"
-                    draggable={canManageChannels}
-                    ondragstart={(event) => handleDragStart(event, channel.slug)}
-                    ondragover={handleDragOver}
-                    ondrop={(event) => void handleDropOnChannel(event, channel)}
-                    ondragend={handleDragEnd}
-                    oncontextmenu={(event) => handleChannelContextMenu(event, channel.slug)}
-                    data-testid={`channel-item-${channel.slug}`}
-                  >
-                    <div class="flex items-center gap-1">
-                      <a
-                        class={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                          channel.slug === activeChannel
-                            ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                            : channel.hasUnreadActivity
-                              ? 'text-foreground hover:bg-muted hover:text-foreground'
-                            : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                        }`}
-                        href={`/${activeGuild}/${channel.slug}`}
-                        {@attach routerLink}
-                        aria-label={channelAriaLabel(channel)}
-                        aria-current={channel.slug === activeChannel ? 'page' : undefined}
-                        data-has-unread-activity={channel.hasUnreadActivity
-                          ? 'true'
-                          : 'false'}
-                        data-channel-nav="true"
-                        onkeydown={(event) => handleChannelKeydown(event, channel.slug)}
-                        data-testid={`channel-link-${channel.slug}`}
-                      >
-                        <span
-                          class="inline-flex w-4 shrink-0 items-center justify-center text-xs"
-                          aria-hidden="true"
-                          data-testid={`channel-icon-${channel.slug}`}
-                        >
-                          {channel.channelType === 'voice' ? '🔊' : '#'}
-                        </span>
-                        <span
-                          class={`truncate ${channel.hasUnreadActivity ? 'font-semibold text-foreground' : ''}`}
-                        >
-                          {channel.name}
-                        </span>
-                        {#if channel.channelType === 'voice'}
-                          <span class="ml-auto inline-flex items-center gap-1">
-                            <span class="inline-flex -space-x-1" data-testid={`channel-voice-avatars-${channel.slug}`}>
-                              {#each voiceInlineParticipants as participant (participant.userId)}
-                                <span
-                                  class="inline-flex h-5 w-5 items-center justify-center rounded-full border border-card text-[10px] font-semibold text-black"
-                                  style={`background-color: ${participant.avatarColor ?? '#99aab5'};`}
-                                  data-testid={`channel-voice-avatar-${channel.slug}-${participant.userId}`}
-                                  aria-hidden="true"
-                                  title={participantDisplayName(participant)}
-                                >
-                                  {participantInitial(participant)}
-                                </span>
-                              {/each}
-                            </span>
-                            {#if voiceOverflow > 0}
-                              <span
-                                class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] text-muted-foreground"
-                                data-testid={`channel-voice-overflow-${channel.slug}`}
-                                aria-hidden="true"
-                              >
-                                +{voiceOverflow}
-                              </span>
-                            {/if}
-                            <span
-                              class="text-[11px] text-muted-foreground"
-                              data-testid={`channel-voice-count-${channel.slug}`}
-                              aria-hidden="true"
-                            >
-                              {voiceCount}
-                            </span>
-                            <span
-                              class="sr-only"
-                              aria-live="polite"
-                              aria-atomic="true"
-                              data-testid={`channel-voice-occupancy-${channel.slug}`}
-                            >
-                              {voiceOccupancyLabel(channel)}
-                            </span>
-                          </span>
-                        {/if}
-                        {#if channel.hasUnreadActivity}
-                          <span
-                            class="ml-auto inline-flex h-2 w-2 shrink-0 rounded-full bg-sky-300"
-                            aria-hidden="true"
-                            data-testid={`channel-unread-dot-${channel.slug}`}
-                          ></span>
-                        {/if}
-                      </a>
-
-                      {#if canManageChannels}
-                        <button
-                          type="button"
-                          class="inline-flex h-8 w-8 items-center justify-center rounded-md text-base text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                          aria-label={`Open channel actions for ${channel.name}`}
-                          onclick={() => toggleActionMenu(channel.slug)}
-                        >
-                          ⋯
-                        </button>
-                      {/if}
-                    </div>
-
-                    {#if canManageChannels && actionMenuSlug === channel.slug}
-                      <div
-                        class="mt-1 grid gap-1 rounded-md border border-border bg-card p-2"
-                        role="menu"
-                        aria-label={`Actions for ${channel.name}`}
-                      >
-                        <button
-                          type="button"
-                          class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted"
-                          role="menuitem"
-                          onclick={() => void openPermissionsDialog(channel)}
-                        >
-                          Permission overrides
-                        </button>
-                        <button
-                          type="button"
-                          class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted"
-                          role="menuitem"
-                          onclick={() => void openRenameDialog(channel)}
-                        >
-                          Edit channel
-                        </button>
-                        <button
-                          type="button"
-                          class="rounded-md px-2 py-1 text-left text-sm text-destructive hover:bg-destructive/10"
-                          role="menuitem"
-                          onclick={() => openDeleteDialog(channel)}
-                        >
-                          Delete channel
-                        </button>
-                        <button
-                          type="button"
-                          class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                          role="menuitem"
-                          onclick={() => void moveChannelWithinCategory(channel.slug, channel.categorySlug, -1)}
-                          disabled={channel.position === 0}
-                        >
-                          Move up
-                        </button>
-                        <button
-                          type="button"
-                          class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                          role="menuitem"
-                          onclick={() => void moveChannelWithinCategory(channel.slug, channel.categorySlug, 1)}
-                          disabled={
-                            channel.position >=
-                            channelsForCategory(channel.categorySlug).length - 1
-                          }
-                        >
-                          Move down
-                        </button>
-                      </div>
-                    {/if}
-                  </li>
+              <ul class="space-y-0.5" aria-label={`Channels in ${category.name}`}>
+                {#each channelsForCategory(category.slug) as channel (channel.slug)}
+                  {@render channelRow(channel)}
                 {/each}
               </ul>
             {/if}
           </section>
         {/each}
+      </div>
+    {/if}
+  </div>
+</section>
 
-        <section
-          class="group rounded-md"
-          role="group"
-          data-testid="uncategorized-section"
-          ondragover={handleDragOver}
-          ondrop={(event) => void handleDropOnCategory(event, null)}
-        >
-          <div class="mb-1 flex items-center gap-2 px-1">
-            <span class="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-              Uncategorized
-            </span>
-            {#if canManageChannels}
+{#if guildMenuAnchor}
+  <Popover
+    x={guildMenuAnchor.x}
+    y={guildMenuAnchor.y}
+    label={`${guildLabel} actions`}
+    class="w-56 p-2"
+    onclose={closeGuildMenu}
+  >
+    {#if isOwner && onInvitePeople}
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item text-mention"
+        onclick={() => fromGuildMenu(onInvitePeople)}
+      >
+        Invite people <Icon name="userPlus" class="size-4.5" />
+      </button>
+    {/if}
+    {#if isOwner && onOpenGuildSettings}
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item"
+        onclick={() => fromGuildMenu(onOpenGuildSettings)}
+      >
+        Guild settings <Icon name="cog" class="size-4.5" />
+      </button>
+    {/if}
+    {#if canManageChannels}
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item"
+        onclick={() => fromGuildMenu(() => void openCreateDialog(null))}
+      >
+        Create channel <Icon name="plusCircle" class="size-4.5" />
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        class="menu-item"
+        onclick={() => fromGuildMenu(() => void openCategoryCreateDialog())}
+      >
+        Create category <Icon name="folderPlus" class="size-4.5" />
+      </button>
+    {/if}
+  </Popover>
+{/if}
+
+{#if canManageChannels && menuCategory}
+  {const category = $derived(menuCategory)}
+  {const index = $derived(
+    sortedCategories().findIndex((item) => item.slug === category.slug),
+  )}
+  <Popover
+    x={menuAnchor.x}
+    y={menuAnchor.y}
+    label={`Category actions for ${category.name}`}
+    onclose={closeCategoryActionMenu}
+  >
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void openCategoryRenameDialog(category)}
+    >
+      Rename category
+    </button>
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void moveCategoryByOffset(category.slug, -1)}
+      disabled={index <= 0}
+    >
+      Move up
+    </button>
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void moveCategoryByOffset(category.slug, 1)}
+      disabled={index === sortedCategories().length - 1}
+    >
+      Move down
+    </button>
+    <hr class="my-1" />
+    <button
+      type="button"
+      class="menu-item menu-item-danger"
+      role="menuitem"
+      onclick={() => openDeleteCategoryDialog(category)}
+    >
+      Delete category
+    </button>
+  </Popover>
+{/if}
+
+{#if canManageChannels && menuChannel}
+  {const channel = $derived(menuChannel)}
+  <Popover
+    x={menuAnchor.x}
+    y={menuAnchor.y}
+    label={`Actions for ${channel.name}`}
+    onclose={closeActionMenu}
+  >
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void openRenameDialog(channel)}
+    >
+      Edit channel
+    </button>
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void openPermissionsDialog(channel)}
+    >
+      Permission overrides
+    </button>
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void moveChannelWithinCategory(channel.slug, channel.categorySlug, -1)}
+      disabled={channel.position === 0}
+    >
+      Move up
+    </button>
+    <button
+      type="button"
+      class="menu-item"
+      role="menuitem"
+      onclick={() => void moveChannelWithinCategory(channel.slug, channel.categorySlug, 1)}
+      disabled={channel.position >=
+        channelsForCategory(channel.categorySlug).length - 1}
+    >
+      Move down
+    </button>
+    <hr class="my-1" />
+    <button
+      type="button"
+      class="menu-item menu-item-danger"
+      role="menuitem"
+      onclick={() => openDeleteDialog(channel)}
+    >
+      Delete channel
+    </button>
+  </Popover>
+{/if}
+
+{#if createDialogOpen}
+  <Modal
+    title="Create channel"
+    description={createCategory ? `in ${createCategory.name}` : undefined}
+    closeLabel="Close create channel dialog"
+    onclose={closeCreateDialog}
+  >
+    {#if createError}
+      <p class="notice notice-error mb-4" role="alert">{createError}</p>
+    {/if}
+
+    <form
+      class="space-y-5"
+      onsubmit={handleCreateSubmit}
+      novalidate
+      data-testid="create-channel-form"
+    >
+      <div class="space-y-1.5">
+        <label for="channel-create-type" class="text-sm font-medium">
+          Channel type
+        </label>
+        <select id="channel-create-type" class="field" bind:value={createType}>
+          <option value="text">Text</option>
+          <option value="voice">Voice</option>
+        </select>
+      </div>
+
+      <div class="space-y-1.5">
+        <label for="channel-create-name" class="text-sm font-medium">
+          Channel name
+        </label>
+        <input
+          bind:this={createNameInput}
+          id="channel-create-name"
+          type="text"
+          class={`field ${createNameError ? 'field-invalid' : ''}`}
+          placeholder="new-channel"
+          bind:value={createName}
+          onblur={onCreateNameBlur}
+          maxlength={64}
+          required
+        />
+        {#if createNameError}
+          <p class="text-sm text-danger">{createNameError}</p>
+        {/if}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full"
+        disabled={createSubmitting}
+      >
+        {createSubmitting ? 'Creating...' : 'Create channel'}
+      </button>
+    </form>
+  </Modal>
+{/if}
+
+{#if categoryCreateDialogOpen}
+  <Modal
+    title="Create category"
+    closeLabel="Close create category dialog"
+    onclose={closeCategoryCreateDialog}
+  >
+    {#if categoryCreateError}
+      <p class="notice notice-error mb-4" role="alert">{categoryCreateError}</p>
+    {/if}
+
+    <form class="space-y-5" onsubmit={handleCategoryCreateSubmit} novalidate>
+      <div class="space-y-1.5">
+        <label for="category-create-name" class="text-sm font-medium">
+          Category name
+        </label>
+        <input
+          bind:this={categoryCreateNameInput}
+          id="category-create-name"
+          type="text"
+          class={`field ${categoryCreateNameError ? 'field-invalid' : ''}`}
+          bind:value={categoryCreateName}
+          onblur={onCategoryCreateNameBlur}
+          maxlength={64}
+          required
+        />
+        {#if categoryCreateNameError}
+          <p class="text-sm text-danger">{categoryCreateNameError}</p>
+        {/if}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full"
+        disabled={categoryCreateSubmitting}
+      >
+        {categoryCreateSubmitting ? 'Creating...' : 'Create category'}
+      </button>
+    </form>
+  </Modal>
+{/if}
+
+{#if renameDialogOpen && renameTarget}
+  <Modal
+    title="Edit channel"
+    closeLabel="Close edit channel dialog"
+    onclose={closeRenameDialog}
+  >
+    {#if renameError}
+      <p class="notice notice-error mb-4" role="alert">{renameError}</p>
+    {/if}
+
+    <form
+      class="space-y-5"
+      onsubmit={handleRenameSubmit}
+      novalidate
+      data-testid="rename-channel-form"
+    >
+      <div class="space-y-1.5">
+        <label for="channel-rename-name" class="text-sm font-medium">
+          Channel name
+        </label>
+        <input
+          bind:this={renameInput}
+          id="channel-rename-name"
+          type="text"
+          class={`field ${renameNameError ? 'field-invalid' : ''}`}
+          bind:value={renameName}
+          onblur={onRenameNameBlur}
+          maxlength={64}
+          required
+        />
+        {#if renameNameError}
+          <p class="text-sm text-danger">{renameNameError}</p>
+        {/if}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full"
+        disabled={renameSubmitting}
+      >
+        {renameSubmitting ? 'Saving...' : 'Save channel'}
+      </button>
+    </form>
+  </Modal>
+{/if}
+
+{#if renameCategoryDialogOpen && renameCategoryTarget}
+  <Modal
+    title="Edit category"
+    closeLabel="Close edit category dialog"
+    onclose={closeCategoryRenameDialog}
+  >
+    {#if renameCategoryError}
+      <p class="notice notice-error mb-4" role="alert">{renameCategoryError}</p>
+    {/if}
+
+    <form class="space-y-5" onsubmit={handleCategoryRenameSubmit} novalidate>
+      <div class="space-y-1.5">
+        <label for="category-rename-name" class="text-sm font-medium">
+          Category name
+        </label>
+        <input
+          bind:this={renameCategoryInput}
+          id="category-rename-name"
+          type="text"
+          class={`field ${renameCategoryNameError ? 'field-invalid' : ''}`}
+          bind:value={renameCategoryName}
+          onblur={onRenameCategoryNameBlur}
+          maxlength={64}
+          required
+        />
+        {#if renameCategoryNameError}
+          <p class="text-sm text-danger">{renameCategoryNameError}</p>
+        {/if}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full"
+        disabled={renameCategorySubmitting}
+      >
+        {renameCategorySubmitting ? 'Saving...' : 'Save category'}
+      </button>
+    </form>
+  </Modal>
+{/if}
+
+{#if deleteDialogOpen && deleteTarget}
+  <Modal
+    title="Delete channel"
+    closeLabel="Close delete channel dialog"
+    onclose={closeDeleteDialog}
+  >
+    <p class="text-base">
+      You are about to delete <strong>{deleteTarget.name}</strong>.
+    </p>
+    <p class="notice notice-error mt-4">
+      This will permanently delete all messages in this channel
+    </p>
+    {#if deleteError}
+      <p class="notice notice-error mt-4" role="alert">{deleteError}</p>
+    {/if}
+
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeDeleteDialog}
+        disabled={deleteSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void confirmDeleteChannel()}
+        disabled={deleteSubmitting}
+      >
+        {deleteSubmitting ? 'Deleting...' : 'Delete channel'}
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
+
+{#if deleteCategoryDialogOpen && deleteCategoryTarget}
+  <Modal
+    title="Delete category"
+    closeLabel="Close delete category dialog"
+    onclose={closeDeleteCategoryDialog}
+  >
+    <p class="text-base">
+      You are about to delete <strong>{deleteCategoryTarget.name}</strong>.
+    </p>
+    <p class="mt-2 text-sm text-muted-foreground">
+      Channels in this category will be moved to Uncategorized. No channels or
+      messages are deleted.
+    </p>
+    {#if deleteCategoryError}
+      <p class="notice notice-error mt-4" role="alert">{deleteCategoryError}</p>
+    {/if}
+
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeDeleteCategoryDialog}
+        disabled={deleteCategorySubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void confirmDeleteCategory()}
+        disabled={deleteCategorySubmitting}
+      >
+        {deleteCategorySubmitting ? 'Deleting...' : 'Delete category'}
+      </button>
+    {/snippet}
+  </Modal>
+{/if}
+
+{#if permissionsDialogOpen && permissionsTarget}
+  <Modal
+    title="Permission overrides"
+    label="Channel permissions"
+    description={`Channel: ${permissionsTarget.name}`}
+    size="lg"
+    closeLabel="Close channel permissions dialog"
+    onclose={closePermissionsDialog}
+  >
+    {#if permissionsError}
+      <p class="notice notice-error mb-4" role="alert">{permissionsError}</p>
+    {/if}
+
+    {#if permissionsLoading}
+      <p class="text-sm text-muted-foreground">
+        Loading permission overrides...
+      </p>
+    {:else if permissionRoles.length === 0}
+      <p class="text-sm text-muted-foreground">
+        No roles available for channel permission overrides.
+      </p>
+    {:else}
+      <div class="grid gap-6 md:grid-cols-[180px_1fr]">
+        <section aria-label="Roles">
+          <h3 class="mb-1 px-2 text-sm font-medium text-muted-foreground">
+            Roles
+          </h3>
+          <div class="grid gap-0.5">
+            {#each permissionRoles as role (role.id)}
               <button
                 type="button"
-                class="inline-flex h-7 w-7 items-center justify-center rounded-md text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                aria-label="Create channel in uncategorized"
-                onclick={() => void openCreateDialog(null)}
+                class={`h-8 truncate rounded-lg px-2 text-left text-sm font-medium ${
+                  selectedPermissionRoleId === role.id
+                    ? 'bg-white/12 text-heading'
+                    : 'text-muted-foreground hover:bg-white/5 hover:text-foreground'
+                }`}
+                aria-pressed={selectedPermissionRoleId === role.id}
+                onclick={() => {
+                  selectedPermissionRoleId = role.id
+                }}
               >
-                +
+                {role.name}
               </button>
-            {/if}
+            {/each}
           </div>
+        </section>
 
-          {#if uncategorizedChannels().length === 0}
-            <p class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-              No uncategorized channels.
-            </p>
-          {:else}
-            <ul class="space-y-1" aria-label="Uncategorized channels">
-              {#each uncategorizedChannels() as channel}
-                {const voiceParticipants = $derived(voiceParticipantsForChannel(channel))}
-                {const voiceInlineParticipants = $derived(voiceParticipants.slice(0, 3))}
-                {const voiceOverflow = $derived(voiceOverflowCountForChannel(channel))}
-                {const voiceCount = $derived(voiceParticipantCountForChannel(channel))}
-                <li
-                  class="rounded-md"
-                  draggable={canManageChannels}
-                  ondragstart={(event) => handleDragStart(event, channel.slug)}
-                  ondragover={handleDragOver}
-                  ondrop={(event) => void handleDropOnChannel(event, channel)}
-                  ondragend={handleDragEnd}
-                  oncontextmenu={(event) => handleChannelContextMenu(event, channel.slug)}
-                  data-testid={`channel-item-${channel.slug}`}
-                >
-                  <div class="flex items-center gap-1">
-                    <a
-                      class={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                        channel.slug === activeChannel
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                          : channel.hasUnreadActivity
-                            ? 'text-foreground hover:bg-muted hover:text-foreground'
-                          : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-                      }`}
-                      href={`/${activeGuild}/${channel.slug}`}
-                      {@attach routerLink}
-                      aria-label={channelAriaLabel(channel)}
-                      aria-current={channel.slug === activeChannel ? 'page' : undefined}
-                      data-has-unread-activity={channel.hasUnreadActivity
-                        ? 'true'
-                        : 'false'}
-                      data-channel-nav="true"
-                      onkeydown={(event) => handleChannelKeydown(event, channel.slug)}
-                      data-testid={`channel-link-${channel.slug}`}
-                    >
-                      <span
-                        class="inline-flex w-4 shrink-0 items-center justify-center text-xs"
-                        aria-hidden="true"
-                        data-testid={`channel-icon-${channel.slug}`}
-                      >
-                        {channel.channelType === 'voice' ? '🔊' : '#'}
-                      </span>
-                      <span
-                        class={`truncate ${channel.hasUnreadActivity ? 'font-semibold text-foreground' : ''}`}
-                      >
-                        {channel.name}
-                      </span>
-                      {#if channel.channelType === 'voice'}
-                        <span class="ml-auto inline-flex items-center gap-1">
-                          <span class="inline-flex -space-x-1" data-testid={`channel-voice-avatars-${channel.slug}`}>
-                            {#each voiceInlineParticipants as participant (participant.userId)}
-                              <span
-                                class="inline-flex h-5 w-5 items-center justify-center rounded-full border border-card text-[10px] font-semibold text-black"
-                                style={`background-color: ${participant.avatarColor ?? '#99aab5'};`}
-                                data-testid={`channel-voice-avatar-${channel.slug}-${participant.userId}`}
-                                aria-hidden="true"
-                                title={participantDisplayName(participant)}
-                              >
-                                {participantInitial(participant)}
-                              </span>
-                            {/each}
-                          </span>
-                          {#if voiceOverflow > 0}
-                            <span
-                              class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] text-muted-foreground"
-                              data-testid={`channel-voice-overflow-${channel.slug}`}
-                              aria-hidden="true"
-                            >
-                              +{voiceOverflow}
-                            </span>
-                          {/if}
-                          <span
-                            class="text-[11px] text-muted-foreground"
-                            data-testid={`channel-voice-count-${channel.slug}`}
-                            aria-hidden="true"
-                          >
-                            {voiceCount}
-                          </span>
-                          <span
-                            class="sr-only"
-                            aria-live="polite"
-                            aria-atomic="true"
-                            data-testid={`channel-voice-occupancy-${channel.slug}`}
-                          >
-                            {voiceOccupancyLabel(channel)}
-                          </span>
-                        </span>
-                      {/if}
-                      {#if channel.hasUnreadActivity}
-                        <span
-                          class="ml-auto inline-flex h-2 w-2 shrink-0 rounded-full bg-sky-300"
-                          aria-hidden="true"
-                          data-testid={`channel-unread-dot-${channel.slug}`}
-                        ></span>
-                      {/if}
-                    </a>
-
-                    {#if canManageChannels}
-                      <button
-                        type="button"
-                        class="inline-flex h-8 w-8 items-center justify-center rounded-md text-base text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                        aria-label={`Open channel actions for ${channel.name}`}
-                        onclick={() => toggleActionMenu(channel.slug)}
-                      >
-                        ⋯
-                      </button>
-                    {/if}
+        <section aria-label="Permission overrides">
+          {#if selectedPermissionRoleEntry}
+            {const selectedRole = $derived(selectedPermissionRoleEntry)}
+            <h3 class="mb-2 text-sm font-medium text-muted-foreground">
+              Permissions for {selectedRole.name}
+            </h3>
+            <div class="divide-y divide-border">
+              {#each GUILD_PERMISSION_CATALOG as permission (permission.key)}
+                {const currentState = $derived(
+                  channelPermissionState(selectedRole.id, permission.mask),
+                )}
+                {const saving = $derived(
+                  Boolean(
+                    permissionSavingByKey[
+                      permissionCellKey(selectedRole.id, permission.mask)
+                    ],
+                  ),
+                )}
+                <div class="flex items-start justify-between gap-6 py-3">
+                  <div class="min-w-0">
+                    <p class="text-base font-medium text-heading">
+                      {permission.label}
+                    </p>
+                    <p class="text-sm text-muted-foreground">
+                      {permission.description}
+                    </p>
                   </div>
-
-                  {#if canManageChannels && actionMenuSlug === channel.slug}
-                    <div
-                      class="mt-1 grid gap-1 rounded-md border border-border bg-card p-2"
-                      role="menu"
-                      aria-label={`Actions for ${channel.name}`}
-                    >
-                      <button
-                        type="button"
-                        class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted"
-                        role="menuitem"
-                        onclick={() => void openPermissionsDialog(channel)}
+                  <fieldset
+                    class="flex shrink-0 overflow-hidden rounded-lg border border-input"
+                    disabled={saving}
+                  >
+                    <legend class="sr-only">
+                      Override state for {permission.label}
+                    </legend>
+                    {#each PERMISSION_CHOICES as choice (choice.state)}
+                      <label
+                        class={`cursor-pointer px-3 py-1.5 text-xs font-medium has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-ring ${
+                          currentState === choice.state
+                            ? choice.selectedClass
+                            : 'text-muted-foreground hover:bg-white/5'
+                        }`}
                       >
-                        Permission overrides
-                      </button>
-                      <button
-                        type="button"
-                        class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted"
-                        role="menuitem"
-                        onclick={() => void openRenameDialog(channel)}
-                      >
-                        Edit channel
-                      </button>
-                      <button
-                        type="button"
-                        class="rounded-md px-2 py-1 text-left text-sm text-destructive hover:bg-destructive/10"
-                        role="menuitem"
-                        onclick={() => openDeleteDialog(channel)}
-                      >
-                        Delete channel
-                      </button>
-                      <button
-                        type="button"
-                        class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                        role="menuitem"
-                        onclick={() => void moveChannelWithinCategory(channel.slug, null, -1)}
-                        disabled={channel.position === 0}
-                      >
-                        Move up
-                      </button>
-                      <button
-                        type="button"
-                        class="rounded-md px-2 py-1 text-left text-sm text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-                        role="menuitem"
-                        onclick={() => void moveChannelWithinCategory(channel.slug, null, 1)}
-                        disabled={channel.position >= uncategorizedChannels().length - 1}
-                      >
-                        Move down
-                      </button>
-                    </div>
-                  {/if}
-                </li>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`permission-${selectedRole.id}-${permission.key}`}
+                          checked={currentState === choice.state}
+                          onchange={() =>
+                            void setPermissionOverrideState(
+                              selectedRole.id,
+                              permission.mask,
+                              choice.state,
+                            )}
+                          disabled={saving}
+                          aria-label={`${choice.label} ${permission.label} for ${selectedRole.name}`}
+                        />
+                        {choice.label}
+                      </label>
+                    {/each}
+                  </fieldset>
+                </div>
               {/each}
-            </ul>
+            </div>
           {/if}
         </section>
       </div>
     {/if}
-  </div>
-</aside>
-
-{#if createDialogOpen}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      void closeCreateDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create channel"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Create channel</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={() => void closeCreateDialog()}
-          aria-label="Close create channel dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if createCategorySlug}
-        <p class="mb-3 text-sm text-muted-foreground">
-          New channel will be created in <strong>{createCategorySlug.toUpperCase()}</strong>.
-        </p>
-      {/if}
-
-      {#if createError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {createError}
-        </p>
-      {/if}
-
-      <form
-        class="space-y-4"
-        onsubmit={handleCreateSubmit}
-        novalidate
-        data-testid="create-channel-form"
-      >
-        <div class="space-y-1">
-          <label for="channel-create-name" class="text-sm font-medium"
-            >Channel name</label
-          >
-          <input
-            bind:this={createNameInput}
-            id="channel-create-name"
-            type="text"
-            class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-              createNameError
-                ? 'border-destructive focus:ring-destructive'
-                : 'border-input focus:ring-ring'
-            }`}
-            bind:value={createName}
-            onblur={onCreateNameBlur}
-            maxlength={64}
-            required
-          />
-          {#if createNameError}
-            <p class="text-sm text-destructive">{createNameError}</p>
-          {/if}
-        </div>
-
-        <div class="space-y-1">
-          <label for="channel-create-type" class="text-sm font-medium"
-            >Channel type</label
-          >
-          <select
-            id="channel-create-type"
-            class="w-full rounded-md border border-input bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-ring"
-            bind:value={createType}
-          >
-            <option value="text">Text</option>
-            <option value="voice">Voice</option>
-          </select>
-        </div>
-
-        <button
-          type="submit"
-          class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={createSubmitting}
-        >
-          {createSubmitting ? 'Creating...' : 'Create channel'}
-        </button>
-      </form>
-    </div>
-  </div>
-{/if}
-
-{#if categoryCreateDialogOpen}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      void closeCategoryCreateDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create category"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Create category</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={() => void closeCategoryCreateDialog()}
-          aria-label="Close create category dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if categoryCreateError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {categoryCreateError}
-        </p>
-      {/if}
-
-      <form class="space-y-4" onsubmit={handleCategoryCreateSubmit} novalidate>
-        <div class="space-y-1">
-          <label for="category-create-name" class="text-sm font-medium"
-            >Category name</label
-          >
-          <input
-            bind:this={categoryCreateNameInput}
-            id="category-create-name"
-            type="text"
-            class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-              categoryCreateNameError
-                ? 'border-destructive focus:ring-destructive'
-                : 'border-input focus:ring-ring'
-            }`}
-            bind:value={categoryCreateName}
-            onblur={onCategoryCreateNameBlur}
-            maxlength={64}
-            required
-          />
-          {#if categoryCreateNameError}
-            <p class="text-sm text-destructive">{categoryCreateNameError}</p>
-          {/if}
-        </div>
-
-        <button
-          type="submit"
-          class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={categoryCreateSubmitting}
-        >
-          {categoryCreateSubmitting ? 'Creating...' : 'Create category'}
-        </button>
-      </form>
-    </div>
-  </div>
-{/if}
-
-{#if renameDialogOpen && renameTarget}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      closeRenameDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Edit channel"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Edit channel</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closeRenameDialog}
-          aria-label="Close edit channel dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if renameError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {renameError}
-        </p>
-      {/if}
-
-      <form
-        class="space-y-4"
-        onsubmit={handleRenameSubmit}
-        novalidate
-        data-testid="rename-channel-form"
-      >
-        <div class="space-y-1">
-          <label for="channel-rename-name" class="text-sm font-medium"
-            >Channel name</label
-          >
-          <input
-            bind:this={renameInput}
-            id="channel-rename-name"
-            type="text"
-            class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-              renameNameError
-                ? 'border-destructive focus:ring-destructive'
-                : 'border-input focus:ring-ring'
-            }`}
-            bind:value={renameName}
-            onblur={onRenameNameBlur}
-            maxlength={64}
-            required
-          />
-          {#if renameNameError}
-            <p class="text-sm text-destructive">{renameNameError}</p>
-          {/if}
-        </div>
-
-        <button
-          type="submit"
-          class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={renameSubmitting}
-        >
-          {renameSubmitting ? 'Saving...' : 'Save channel'}
-        </button>
-      </form>
-    </div>
-  </div>
-{/if}
-
-{#if renameCategoryDialogOpen && renameCategoryTarget}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      closeCategoryRenameDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Edit category"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Edit category</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closeCategoryRenameDialog}
-          aria-label="Close edit category dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if renameCategoryError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {renameCategoryError}
-        </p>
-      {/if}
-
-      <form class="space-y-4" onsubmit={handleCategoryRenameSubmit} novalidate>
-        <div class="space-y-1">
-          <label for="category-rename-name" class="text-sm font-medium"
-            >Category name</label
-          >
-          <input
-            bind:this={renameCategoryInput}
-            id="category-rename-name"
-            type="text"
-            class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-              renameCategoryNameError
-                ? 'border-destructive focus:ring-destructive'
-                : 'border-input focus:ring-ring'
-            }`}
-            bind:value={renameCategoryName}
-            onblur={onRenameCategoryNameBlur}
-            maxlength={64}
-            required
-          />
-          {#if renameCategoryNameError}
-            <p class="text-sm text-destructive">{renameCategoryNameError}</p>
-          {/if}
-        </div>
-
-        <button
-          type="submit"
-          class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={renameCategorySubmitting}
-        >
-          {renameCategorySubmitting ? 'Saving...' : 'Save category'}
-        </button>
-      </form>
-    </div>
-  </div>
-{/if}
-
-{#if deleteDialogOpen && deleteTarget}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      closeDeleteDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Delete channel"
-    >
-      <header class="mb-3 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Delete channel</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closeDeleteDialog}
-          aria-label="Close delete channel dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      <p class="mb-3 text-sm text-foreground">
-        You are about to delete <strong>{deleteTarget.name}</strong>.
-      </p>
-      <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-        This will permanently delete all messages in this channel
-      </p>
-
-      {#if deleteError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {deleteError}
-        </p>
-      {/if}
-
-      <div class="grid gap-2 sm:grid-cols-2">
-        <button
-          type="button"
-          class="inline-flex items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
-          onclick={closeDeleteDialog}
-          disabled={deleteSubmitting}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="inline-flex items-center justify-center rounded-md bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          onclick={() => void confirmDeleteChannel()}
-          disabled={deleteSubmitting}
-        >
-          {deleteSubmitting ? 'Deleting...' : 'Delete channel'}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if deleteCategoryDialogOpen && deleteCategoryTarget}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      closeDeleteCategoryDialog()
-    }}
-  >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Delete category"
-    >
-      <header class="mb-3 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Delete category</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closeDeleteCategoryDialog}
-          aria-label="Close delete category dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      <p class="mb-3 text-sm text-foreground">
-        You are about to delete <strong>{deleteCategoryTarget.name}</strong>.
-      </p>
-      <p class="mb-4 rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-foreground">
-        Channels in this category will be moved to Uncategorized. No channels or messages are deleted.
-      </p>
-
-      {#if deleteCategoryError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {deleteCategoryError}
-        </p>
-      {/if}
-
-      <div class="grid gap-2 sm:grid-cols-2">
-        <button
-          type="button"
-          class="inline-flex items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
-          onclick={closeDeleteCategoryDialog}
-          disabled={deleteCategorySubmitting}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="inline-flex items-center justify-center rounded-md bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          onclick={() => void confirmDeleteCategory()}
-          disabled={deleteCategorySubmitting}
-        >
-          {deleteCategorySubmitting ? 'Deleting...' : 'Delete category'}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
-
-{#if permissionsDialogOpen && permissionsTarget}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
-    onclick={(event) => {
-      if (event.target !== event.currentTarget) return
-      closePermissionsDialog()
-    }}
-  >
-    <div
-      class="max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Channel permissions"
-    >
-      <header class="mb-4 flex items-center justify-between gap-2">
-        <div>
-          <h2 class="text-lg font-semibold">Permission Overrides</h2>
-          <p class="text-sm text-muted-foreground">
-            Channel: <strong>{permissionsTarget.name}</strong>
-          </p>
-        </div>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closePermissionsDialog}
-          aria-label="Close channel permissions dialog"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if permissionsError}
-        <p
-          class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          role="alert"
-        >
-          {permissionsError}
-        </p>
-      {/if}
-
-      {#if permissionsLoading}
-        <p class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-          Loading permission overrides...
-        </p>
-      {:else if permissionRoles.length === 0}
-        <p class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-          No roles available for channel permission overrides.
-        </p>
-      {:else}
-        <div class="grid gap-4 md:grid-cols-[220px,1fr]">
-          <section aria-label="Roles" class="rounded-md border border-border p-3">
-            <h3 class="mb-2 text-sm font-semibold">Roles</h3>
-            <div class="grid gap-1">
-              {#each permissionRoles as role}
-                <button
-                  type="button"
-                  class={`rounded-md px-2 py-1 text-left text-sm transition-colors ${
-                    selectedPermissionRoleId === role.id
-                      ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                      : 'text-foreground hover:bg-muted'
-                  }`}
-                  aria-pressed={selectedPermissionRoleId === role.id}
-                  onclick={() => {
-                    selectedPermissionRoleId = role.id
-                  }}
-                >
-                  {role.name}
-                </button>
-              {/each}
-            </div>
-          </section>
-
-          <section
-            aria-label="Permission overrides"
-            class="rounded-md border border-border p-3"
-          >
-            {#if selectedPermissionRoleEntry}
-              {const selectedRole = $derived(selectedPermissionRoleEntry)}
-              <h3 class="mb-3 text-sm font-semibold">
-                Permissions for {selectedRole.name}
-              </h3>
-              <div class="space-y-3">
-                {#each GUILD_PERMISSION_CATALOG as permission}
-                  {const currentState = $derived(channelPermissionState(
-                    selectedRole.id,
-                    permission.mask,
-                  ))}
-                  {const saving = $derived(Boolean(
-                    permissionSavingByKey[
-                      permissionCellKey(selectedRole.id, permission.mask)
-                    ],
-                  ))}
-                  <section class="rounded-md border border-border p-2">
-                    <p class="text-sm font-medium text-foreground">{permission.label}</p>
-                    <p class="mb-2 text-xs text-muted-foreground">
-                      {permission.description}
-                    </p>
-                    <fieldset class="flex flex-wrap gap-3">
-                      <legend class="sr-only">
-                        Override state for {permission.label}
-                      </legend>
-                      <label class="inline-flex items-center gap-1 text-sm">
-                        <input
-                          type="radio"
-                          name={`permission-${selectedRole.id}-${permission.key}`}
-                          checked={currentState === 'allow'}
-                          onchange={() =>
-                            void setPermissionOverrideState(
-                              selectedRole.id,
-                              permission.mask,
-                              'allow',
-                            )}
-                          disabled={saving}
-                          aria-label={`Allow ${permission.label} for ${selectedRole.name}`}
-                        />
-                        Allow
-                      </label>
-                      <label class="inline-flex items-center gap-1 text-sm">
-                        <input
-                          type="radio"
-                          name={`permission-${selectedRole.id}-${permission.key}`}
-                          checked={currentState === 'deny'}
-                          onchange={() =>
-                            void setPermissionOverrideState(
-                              selectedRole.id,
-                              permission.mask,
-                              'deny',
-                            )}
-                          disabled={saving}
-                          aria-label={`Deny ${permission.label} for ${selectedRole.name}`}
-                        />
-                        Deny
-                      </label>
-                      <label class="inline-flex items-center gap-1 text-sm">
-                        <input
-                          type="radio"
-                          name={`permission-${selectedRole.id}-${permission.key}`}
-                          checked={currentState === 'inherit'}
-                          onchange={() =>
-                            void setPermissionOverrideState(
-                              selectedRole.id,
-                              permission.mask,
-                              'inherit',
-                            )}
-                          disabled={saving}
-                          aria-label={`Inherit ${permission.label} for ${selectedRole.name}`}
-                        />
-                        Inherit
-                      </label>
-                    </fieldset>
-                  </section>
-                {/each}
-              </div>
-            {/if}
-          </section>
-        </div>
-      {/if}
-    </div>
-  </div>
+  </Modal>
 {/if}

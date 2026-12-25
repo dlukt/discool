@@ -2,6 +2,7 @@ import {
   getGuildOrder,
   saveGuildOrder,
 } from '$lib/features/identity/navigationState'
+import { invalidateMedia } from '$lib/media.svelte'
 import { wsClient } from '$lib/ws/client'
 import type { WsEnvelope } from '$lib/ws/protocol'
 import {
@@ -215,6 +216,7 @@ export const guildState = $state({
       let updated = await updateGuildApi(guildSlug, input)
       if (iconFile) {
         updated = await uploadGuildIconApi(guildSlug, iconFile)
+        invalidateMedia(updated.iconUrl)
       }
       upsertGuild(updated)
       return updated

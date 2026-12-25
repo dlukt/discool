@@ -40,7 +40,7 @@ function formatTimestamp(value: string): string {
 </script>
 
 <article
-  class="rounded-md border border-border bg-card/60 p-3"
+  class="rounded-md border border-border bg-raised p-3"
   data-testid={`mod-log-entry-${entry.id}`}
 >
   <div class="mb-2 flex items-start justify-between gap-3">

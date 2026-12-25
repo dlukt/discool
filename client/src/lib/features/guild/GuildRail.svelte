@@ -1,11 +1,13 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
 import { goto } from '@mateothegreat/svelte5-router'
 import { onMount } from 'svelte'
 
 import { ApiError } from '$lib/api'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
-import DMList from '$lib/features/dm/DMList.svelte'
+import Icon from '$lib/components/Icon.svelte'
+import MediaImage from '$lib/components/MediaImage.svelte'
+import Modal from '$lib/components/Modal.svelte'
 import { dmState } from '$lib/features/dm/dmStore.svelte'
 import { getLastViewedChannel } from '$lib/features/identity/navigationState'
 
@@ -18,11 +20,10 @@ const allowedIconTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
 type Props = {
   activeGuild: string
   activeChannel: string
-  activeDm: string | null
   mode: 'home' | 'channel' | 'dm' | 'settings' | 'admin'
 }
 
-let { activeGuild, activeChannel, activeDm, mode }: Props = $props()
+let { activeGuild, activeChannel, mode }: Props = $props()
 
 let guilds = $derived(guildState.guilds)
 let createDialogOpen = $state(false)
@@ -32,10 +33,10 @@ let createError = $state<string | null>(null)
 let createSubmitting = $state(false)
 let selectedIcon = $state<File | null>(null)
 let iconError = $state<string | null>(null)
-let failedIcons = $state<Record<string, boolean>>({})
+let tooltipTop = $state(0)
 let draggedGuildSlug = $state<string | null>(null)
 let hasUnreadDms = $derived(dmState.hasUnreadActivity())
-let showDmList = $derived(mode === 'home')
+let homeActive = $derived(mode !== 'channel')
 
 onMount(() => {
   void guildState.loadGuilds().catch(() => {
@@ -129,8 +130,13 @@ async function handleCreateSubmit(event: SubmitEvent) {
   }
 }
 
-function onGuildIconError(slug: string) {
-  failedIcons = { ...failedIcons, [slug]: true }
+// The rail scrolls, which clips anything overflowing it sideways, so tooltips
+// are `fixed` and need the hovered icon's viewport position.
+function positionTooltip(event: Event): void {
+  const target = event.currentTarget
+  if (!(target instanceof HTMLElement)) return
+  const { top, height } = target.getBoundingClientRect()
+  tooltipTop = top + height / 2
 }
 
 function resolveTargetChannel(guild: Guild): string {
@@ -234,183 +240,205 @@ function onGuildDragEnd(): void {
 }
 </script>
 
+{#snippet pill(active: boolean, unread: boolean, testid?: string)}
+  <span
+    class={`absolute left-0 w-1 rounded-r-full bg-heading transition-[height] duration-150 motion-reduce:transition-none ${
+      active
+        ? 'h-10'
+        : unread
+          ? 'h-2 group-hover:h-5 group-has-focus-visible:h-5'
+          : 'h-0 group-hover:h-5 group-has-focus-visible:h-5'
+    }`}
+    data-testid={testid}
+    aria-hidden="true"
+  ></span>
+{/snippet}
+
+{#snippet tooltip(id: string, text: string)}
+  <span
+    {id}
+    class="pointer-events-none invisible fixed left-[76px] z-40 -translate-y-1/2 rounded-md border bg-popover px-3 py-2 text-sm font-semibold whitespace-nowrap text-heading shadow-lg group-hover:visible group-has-focus-visible:visible"
+    style:top={`${tooltipTop}px`}
+    role="tooltip"
+  >
+    {text}
+  </span>
+{/snippet}
+
 <div
-  class="flex h-full w-full flex-col items-center gap-3 border-r border-border bg-sidebar py-3"
+  class="flex h-full w-full flex-col items-center overflow-y-auto pb-2 [scrollbar-width:none]"
   data-testid="guild-rail"
 >
-  <div class="relative">
+  <div
+    class="group relative flex w-full shrink-0 items-center justify-center py-1"
+    role="presentation"
+    onmouseenter={positionTooltip}
+    onfocusin={positionTooltip}
+  >
+    {@render pill(homeActive, hasUnreadDms)}
     <button
       type="button"
-      class="inline-flex h-12 w-12 items-center justify-center rounded-full bg-fire text-sm font-semibold text-fire-foreground transition-opacity hover:opacity-90"
+      class={`relative inline-flex size-10 items-center justify-center rounded-xl transition-colors ${
+        homeActive
+          ? 'bg-primary text-white'
+          : 'bg-white/6 text-foreground hover:bg-primary hover:text-white'
+      }`}
       aria-label="Home"
+      aria-describedby="guild-tooltip-home"
+      aria-current={homeActive ? 'page' : undefined}
       data-testid="guild-rail-home"
       onclick={() => void goHome()}
     >
-      H
+      <Icon name="chatGroup" class="size-6" />
+      {#if hasUnreadDms}
+        <span
+          class="absolute -right-1 -bottom-1 size-3.5 rounded-full border-[3px] border-rail bg-destructive"
+          data-testid="home-dm-unread-badge"
+        ></span>
+      {/if}
     </button>
-    {#if hasUnreadDms}
-      <span
-        class="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-fire-foreground ring-2 ring-fire"
-        data-testid="home-dm-unread-badge"
-      ></span>
-    {/if}
+    {@render tooltip('guild-tooltip-home', 'Direct Messages')}
   </div>
 
-  {#if showDmList}
-    <DMList activeDm={activeDm} />
-  {/if}
+  <hr class="my-1 w-8 shrink-0 border-t border-white/12" />
 
-  <nav
-    class="flex w-full flex-1 flex-col items-center gap-2 overflow-y-auto"
-    aria-label="Guild navigation"
-    role="list"
-  >
-    {#each guilds as guild}
-      <div
-        class="group relative flex w-full items-center justify-center"
-        role="listitem"
-        draggable={true}
-        ondragstart={(event) => onGuildDragStart(event, guild.slug)}
-        ondragover={onGuildDragOver}
-        ondrop={(event) => onGuildDrop(event, guild.slug)}
-        ondragend={onGuildDragEnd}
-      >
-        {#if guild.slug === activeGuild}
-          <span
-            class="absolute -left-0.5 h-7 w-1 rounded-r-full bg-primary"
-            data-testid={`guild-active-indicator-${guild.slug}`}
-            aria-hidden="true"
-          ></span>
-        {/if}
-
-        <button
-          type="button"
-          class={`inline-flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-            guild.slug === activeGuild
-              ? 'border-primary bg-primary/20 text-primary'
-              : 'border-border bg-muted text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
-          }`}
-          data-guild-nav-button="true"
-          title={guild.name}
-          aria-label={guild.name}
-          aria-describedby={tooltipIdForGuild(guild.slug)}
-          aria-current={guild.slug === activeGuild ? 'page' : undefined}
-          onclick={() => void goToGuild(guild)}
-          onkeydown={(event) => onGuildKeydown(event, guild)}
+  <nav class="flex w-full flex-col items-center" aria-label="Guild navigation">
+    <ul class="w-full">
+      {#each guilds as guild (guild.slug)}
+        {const active = $derived(
+          mode === 'channel' && guild.slug === activeGuild,
+        )}
+        <li
+          class="group relative flex w-full items-center justify-center py-1"
+          draggable={true}
+          ondragstart={(event) => onGuildDragStart(event, guild.slug)}
+          ondragover={onGuildDragOver}
+          ondrop={(event) => onGuildDrop(event, guild.slug)}
+          ondragend={onGuildDragEnd}
+          onmouseenter={positionTooltip}
+          onfocusin={positionTooltip}
         >
-          {#if guild.iconUrl && !failedIcons[guild.slug]}
-            <img
-              src={guild.iconUrl}
-              alt=""
-              class="h-12 w-12 rounded-full object-cover"
-              onerror={() => onGuildIconError(guild.slug)}
-            />
-          {:else}
-            {initials(guild.name)}
+          {@render pill(
+            active,
+            Boolean(guild.hasUnreadActivity),
+            active ? `guild-active-indicator-${guild.slug}` : undefined,
+          )}
+          <button
+            type="button"
+            class={`inline-flex size-10 items-center justify-center overflow-hidden rounded-xl text-base font-medium transition-colors ${
+              active
+                ? 'bg-primary text-white'
+                : 'bg-white/6 text-foreground hover:bg-primary hover:text-white'
+            }`}
+            data-guild-nav-button="true"
+            aria-label={guild.name}
+            aria-describedby={tooltipIdForGuild(guild.slug)}
+            aria-current={active ? 'page' : undefined}
+            onclick={() => void goToGuild(guild)}
+            onkeydown={(event) => onGuildKeydown(event, guild)}
+          >
+            {#if guild.iconUrl}
+              <MediaImage
+                src={guild.iconUrl}
+                alt=""
+                class="size-full object-cover"
+                draggable={false}
+              >
+                {#snippet fallback()}{initials(guild.name)}{/snippet}
+              </MediaImage>
+            {:else}
+              {initials(guild.name)}
+            {/if}
+          </button>
+
+          {#if guild.hasUnreadActivity}
+            <span
+              class="sr-only"
+              data-testid={`guild-unread-badge-${guild.slug}`}
+            >
+              {guild.name} has unread activity
+            </span>
           {/if}
-        </button>
 
-        {#if guild.hasUnreadActivity}
-          <span
-            class="absolute right-2 top-1.5 h-2.5 w-2.5 rounded-full bg-fire ring-2 ring-sidebar"
-            data-testid={`guild-unread-badge-${guild.slug}`}
-            aria-label={`${guild.name} has unread activity`}
-          ></span>
-        {/if}
-
-        <span
-          id={tooltipIdForGuild(guild.slug)}
-          class="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-md bg-card px-2 py-1 text-xs text-foreground opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-          role="tooltip"
-        >
-          {guild.name}
-        </span>
-      </div>
-    {/each}
+          {@render tooltip(tooltipIdForGuild(guild.slug), guild.name)}
+        </li>
+      {/each}
+    </ul>
   </nav>
 
-  <button
-    type="button"
-    class="inline-flex h-12 w-12 items-center justify-center rounded-full border border-border bg-muted text-xl font-semibold text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-    aria-label="Create guild"
-    onclick={openCreateDialog}
+  <div
+    class="group relative flex w-full shrink-0 items-center justify-center py-1"
+    role="presentation"
+    onmouseenter={positionTooltip}
+    onfocusin={positionTooltip}
   >
-    +
-  </button>
+    <button
+      type="button"
+      class="inline-flex size-10 items-center justify-center rounded-xl bg-white/6 text-foreground transition-colors hover:bg-positive hover:text-white"
+      aria-label="Create guild"
+      aria-describedby="guild-tooltip-create"
+      onclick={openCreateDialog}
+    >
+      <Icon name="plusCircle" />
+    </button>
+    {@render tooltip('guild-tooltip-create', 'Create a guild')}
+  </div>
 </div>
 
 {#if createDialogOpen}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
+  <Modal
+    title="Create your guild"
+    label="Create Guild"
+    description="A guild is where you and your friends hang out. Give it a name and an icon; you can change both later."
+    closeLabel="Close create guild dialog"
+    onclose={closeCreateDialog}
   >
-    <div
-      class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create Guild"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Create Guild</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={closeCreateDialog}
-          aria-label="Close create guild dialog"
-        >
-          Close
-        </button>
-      </header>
+    {#if createError}
+      <p class="notice notice-error mb-4" role="alert">{createError}</p>
+    {/if}
 
-      {#if createError}
-        <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-          {createError}
-        </p>
-      {/if}
+    <form class="space-y-4" onsubmit={handleCreateSubmit} novalidate>
+      <div class="space-y-1.5">
+        <label for="guild-create-name" class="text-sm font-medium">
+          Guild name
+        </label>
+        <input
+          id="guild-create-name"
+          type="text"
+          class={`field ${createNameError ? 'field-invalid' : ''}`}
+          bind:value={createName}
+          onblur={onCreateNameBlur}
+          maxlength={64}
+          required
+        />
+        {#if createNameError}
+          <p class="text-sm text-danger">{createNameError}</p>
+        {/if}
+      </div>
 
-      <form class="space-y-4" onsubmit={handleCreateSubmit} novalidate>
-        <div class="space-y-1">
-          <label for="guild-create-name" class="text-sm font-medium">Guild name</label>
-          <input
-            id="guild-create-name"
-            type="text"
-            class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-              createNameError
-                ? 'border-destructive focus:ring-destructive'
-                : 'border-input focus:ring-ring'
-            }`}
-            bind:value={createName}
-            onblur={onCreateNameBlur}
-            maxlength={64}
-            required
-          />
-          {#if createNameError}
-            <p class="text-sm text-destructive">{createNameError}</p>
-          {/if}
-        </div>
+      <div class="space-y-1.5">
+        <label for="guild-create-icon" class="text-sm font-medium">
+          Guild icon (optional)
+        </label>
+        <input
+          id="guild-create-icon"
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          class="file-field"
+          onchange={onIconChange}
+        />
+        {#if iconError}
+          <p class="text-sm text-danger">{iconError}</p>
+        {/if}
+      </div>
 
-        <div class="space-y-1">
-          <label for="guild-create-icon" class="text-sm font-medium">Guild icon (optional)</label>
-          <input
-            id="guild-create-icon"
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            class="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-2 file:text-sm file:font-medium"
-            onchange={onIconChange}
-          />
-          {#if iconError}
-            <p class="text-sm text-destructive">{iconError}</p>
-          {/if}
-        </div>
-
-        <button
-          type="submit"
-          class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          disabled={createSubmitting}
-        >
-          {createSubmitting ? 'Creating...' : 'Create Guild'}
-        </button>
-      </form>
-    </div>
-  </div>
+      <button
+        type="submit"
+        class="btn btn-primary w-full"
+        disabled={createSubmitting}
+      >
+        {createSubmitting ? 'Creating...' : 'Create Guild'}
+      </button>
+    </form>
+  </Modal>
 {/if}

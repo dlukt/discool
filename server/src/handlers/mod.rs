@@ -30,7 +30,7 @@ mod ws;
 
 // Keep `connect-src` strict until we have a safe, non-Host-header-derived allow-list for WebSockets.
 // Keep `style-src` strict (no 'unsafe-inline') to reduce XSS blast radius.
-const DEFAULT_CSP: &str = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self';";
+const DEFAULT_CSP: &str = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self';";
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()

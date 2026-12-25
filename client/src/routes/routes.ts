@@ -1,16 +1,10 @@
 import type { RouteConfig } from '@mateothegreat/svelte5-router'
+import RouteBridge from './RouteBridge.svelte'
 
 export type ShellMode = 'home' | 'channel' | 'dm' | 'settings' | 'admin'
 
 const CHANNEL_LOCATION_RE = /^\/(?!dm\/)([^/]+)\/([^/]+)$/
 const DM_LOCATION_RE = /^\/dm\/[^/]+$/
-
-// Must be `async`: @mateothegreat/svelte5-router only awaits the dynamic import
-// when the loader's constructor.name === "AsyncFunction". A plain `() => import`
-// is a "Function", so the router would assign the loader itself as the component
-// and render nothing.
-const shellComponent = async () =>
-  import('$lib/features/shell/ShellRoute.svelte')
 
 function normalizePath(path: string): string {
   const [pathname] = path.trim().split('?')
@@ -47,7 +41,7 @@ export function resolveInitialLocation(
 function shellRoute(path: RouteConfig['path'], mode: ShellMode): RouteConfig {
   return {
     path,
-    component: shellComponent,
+    component: RouteBridge,
     props: { mode },
   }
 }
