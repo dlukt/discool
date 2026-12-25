@@ -988,6 +988,115 @@ describe('MessageArea', () => {
     expect(composer.value).toBe('')
   })
 
+  it('does not let a finished upload clear what was typed since', async () => {
+    let finishUpload = () => {}
+    messageState.uploadAttachment.mockImplementationOnce(
+      () =>
+        new Promise<never>((resolve) => {
+          finishUpload = () => resolve(undefined as never)
+        }),
+    )
+    const props = (activeChannel: string) => ({
+      mode: 'channel' as const,
+      activeGuild: 'lobby',
+      activeChannel,
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    })
+    const view = render(MessageArea, props('general'))
+    const composer = view.getByTestId(
+      'message-composer-input',
+    ) as HTMLTextAreaElement
+    const pick = (name: string) =>
+      fireEvent.change(view.getByTestId('message-attachment-input'), {
+        target: { files: [new File(['x'], name, { type: 'image/png' })] },
+      })
+
+    await pick('one.png')
+    await fireEvent.input(composer, { target: { value: 'caption' } })
+    await fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(messageState.uploadAttachment).toHaveBeenCalledTimes(1)
+
+    await view.rerender(props('random'))
+    await view.rerender(props('general'))
+    // Already on its way, so it must not be offered for sending again.
+    expect(composer.value).toBe('')
+
+    await fireEvent.input(composer, { target: { value: 'newer text' } })
+    await pick('two.png')
+    finishUpload()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(composer.value).toBe('newer text')
+    expect(view.getByTestId('attachment-preview-chip')).toHaveTextContent(
+      'two.png',
+    )
+  })
+
+  it('retries a failed message in the conversation it was written for', async () => {
+    const props = {
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    }
+    const view = render(MessageArea, { ...props, mode: 'channel' })
+    const composer = view.getByTestId(
+      'message-composer-input',
+    ) as HTMLTextAreaElement
+    messageState.sendMessage.mockReturnValueOnce(false)
+    await fireEvent.input(composer, { target: { value: 'to the channel' } })
+    await fireEvent.keyDown(composer, { key: 'Enter' })
+    const retry = toastState.show.mock.calls.at(-1)?.[0].onAction
+    expect(retry).toBeTypeOf('function')
+
+    await view.rerender({
+      ...props,
+      mode: 'dm',
+      activeGuild: '',
+      activeChannel: '',
+      activeDm: 'dm-1',
+    })
+    messageState.sendMessage.mockClear()
+    messageState.sendDmMessage.mockClear()
+    retry?.()
+    expect(messageState.sendDmMessage).not.toHaveBeenCalled()
+    expect(messageState.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      'lobby',
+      'general',
+      'to the channel',
+      expect.anything(),
+    )
+
+    // Sent now, so it must not come back as a draft.
+    await view.rerender({ ...props, mode: 'channel', activeDm: null })
+    expect(composer.value).toBe('')
+  })
+
+  it('only marks a conversation as active while it is visible', async () => {
+    const props = {
+      mode: 'channel' as const,
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    }
+    messageState.setActiveChannel.mockClear()
+    const view = render(MessageArea, { ...props, visible: false })
+    expect(messageState.setActiveChannel).not.toHaveBeenCalled()
+
+    await view.rerender({ ...props, visible: true })
+    expect(messageState.setActiveChannel).toHaveBeenCalledWith(
+      'lobby',
+      'general',
+    )
+    messageState.setActiveDm.mockClear()
+    await view.rerender({ ...props, visible: false })
+    expect(messageState.setActiveDm).toHaveBeenCalledWith(null)
+  })
+
   it('supports composer edit mode with Up/Enter/Escape', async () => {
     seedChannelMessages('lobby:general', 3)
     messageState.version += 1

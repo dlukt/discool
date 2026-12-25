@@ -627,6 +627,9 @@ let activeConversation = $derived(
   dmState.conversations.find((entry) => entry.dmSlug === activeDm) ?? null,
 )
 let showsMembers = $derived(shellMode === 'channel')
+let mobileConversationVisible = $derived(
+  mobilePanel === 'messages' || (mobilePanel === 'members' && !showsMembers),
+)
 let membersVisible = $derived(
   showsMembers &&
     (viewport === 'tablet' ? tabletMembersVisible : desktopMembersVisible),
@@ -831,6 +834,14 @@ const MOBILE_VOICE_SHEET_CLOSE_SWIPE_PX = 40
 
 function openMobilePanel(panel: MobilePanel) {
   mobilePanel = panel
+}
+
+// Tapping the entry you are already on does not navigate, so nothing would
+// bring the conversation back into view.
+function handleMobileNavigationClick(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('a[aria-current="page"]')) openMobilePanel('messages')
 }
 
 function openMobileVoiceSheet() {
@@ -1109,7 +1120,7 @@ $effect(() => {
   />
 {/snippet}
 
-{#snippet messageArea(showVoiceControls: boolean)}
+{#snippet messageArea(showVoiceControls: boolean, visible: boolean)}
   <MessageArea
     mode={shellMode}
     activeGuild={activeGuild}
@@ -1119,6 +1130,7 @@ $effect(() => {
     isAdmin={canAccessAdmin}
     showRecoveryNudge={shellRecoveryNudge}
     showVoiceControls={showVoiceControls}
+    visible={visible}
     onOpenSettings={handleOpenSettings}
     onDismissRecoveryNudge={handleDismissRecoveryNudge}
   />
@@ -1146,7 +1158,11 @@ $effect(() => {
 {#if viewport === 'mobile'}
   <div class="flex h-dvh flex-col overflow-hidden bg-background">
     {#if mobilePanel === 'navigation'}
-      <div class="flex min-h-0 flex-1 bg-rail">
+      <div
+        class="flex min-h-0 flex-1 bg-rail"
+        role="presentation"
+        onclick={handleMobileNavigationClick}
+      >
         <div class="w-[72px] shrink-0">{@render guildRail()}</div>
         <div class="flex min-w-0 flex-1 flex-col rounded-tl-lg border-t border-l">
           <div class="min-h-0 flex-1">{@render sidebar()}</div>
@@ -1163,9 +1179,8 @@ $effect(() => {
       id="main-content"
       tabindex="-1"
       bind:this={mainContent}
-      class={`min-h-0 flex-1 flex-col overflow-hidden outline-none ${
-        mobilePanel === 'navigation' ? 'hidden' : 'flex'
-      }`}
+      hidden={mobilePanel === 'navigation'}
+      class="flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
     >
       {#if showMobileVoiceControls}
         <div
@@ -1192,9 +1207,11 @@ $effect(() => {
       <div class="min-h-0 flex-1 overflow-hidden">
         {#if mobilePanel === 'members' && showsMembers}
           {@render memberList()}
-        {:else}
-          {@render messageArea(false)}
         {/if}
+        <!-- Hidden rather than removed, to keep drafts and running uploads. -->
+        <div class="h-full" hidden={!mobileConversationVisible}>
+          {@render messageArea(false, mobileConversationVisible)}
+        </div>
       </div>
     </main>
 
@@ -1381,7 +1398,7 @@ $effect(() => {
             bind:this={mainContent}
             class="min-w-0 flex-1 overflow-hidden outline-none"
           >
-            {@render messageArea(true)}
+            {@render messageArea(true, true)}
           </main>
 
           {#if membersVisible && viewport === 'desktop'}

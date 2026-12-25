@@ -483,17 +483,16 @@ async function handleRenameSubmit(event: SubmitEvent) {
 
   renameSubmitting = true
   try {
+    const guildSlug = activeGuild
     const previousSlug = renameTarget.slug
-    const updated = await channelState.updateChannel(
-      activeGuild,
-      previousSlug,
-      {
-        name: renameName.trim(),
-      },
-    )
+    const updated = await channelState.updateChannel(guildSlug, previousSlug, {
+      name: renameName.trim(),
+    })
     closeRenameDialog()
-    if (previousSlug === activeChannel && updated.slug !== previousSlug) {
-      await goto(`/${activeGuild}/${updated.slug}`)
+    const stillOpen =
+      guildSlug === activeGuild && previousSlug === activeChannel
+    if (stillOpen && updated.slug !== previousSlug) {
+      await goto(`/${guildSlug}/${updated.slug}`)
     }
   } catch (err) {
     renameError = messageFromError(err, 'Failed to rename channel.')
@@ -565,11 +564,12 @@ async function confirmDeleteChannel() {
   deleteSubmitting = true
   deleteError = null
   try {
+    const guildSlug = activeGuild
     const deletingSlug = deleteTarget.slug
-    const deleted = await channelState.deleteChannel(activeGuild, deletingSlug)
+    const deleted = await channelState.deleteChannel(guildSlug, deletingSlug)
     closeDeleteDialog()
-    if (deletingSlug === activeChannel) {
-      await goto(`/${activeGuild}/${deleted.fallbackChannelSlug}`)
+    if (guildSlug === activeGuild && deletingSlug === activeChannel) {
+      await goto(`/${guildSlug}/${deleted.fallbackChannelSlug}`)
     }
   } catch (err) {
     deleteError = messageFromError(err, 'Failed to delete channel.')

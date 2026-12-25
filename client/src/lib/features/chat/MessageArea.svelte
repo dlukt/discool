@@ -57,6 +57,8 @@ type Props = {
   isAdmin: boolean
   showRecoveryNudge: boolean
   showVoiceControls?: boolean
+  /** False while the shell shows another panel instead (mobile). */
+  visible?: boolean
   onOpenSettings?: () => void | Promise<void>
   onDismissRecoveryNudge?: () => void | Promise<void>
 }
@@ -108,6 +110,7 @@ let {
   isAdmin,
   showRecoveryNudge,
   showVoiceControls = true,
+  visible = true,
   onOpenSettings,
   onDismissRecoveryNudge,
 }: Props = $props()
@@ -207,17 +210,33 @@ let activeDmSlug = $derived(mode === 'dm' ? activeDm?.trim() || null : null)
 // would send it to whoever is on screen next.
 const drafts = new Map<string, string>()
 let composerKey: string | null = null
+// The upload the composer is waiting for. Leaving the conversation lets go of
+// it, so when it finishes it no longer touches what was typed since.
+let activeUpload: symbol | null = null
+
+/** Hands text that could not be sent back to its conversation. */
+function restoreDraft(key: string | null, text: string): void {
+  if (!key || !text) return
+  if (channelKey !== key) {
+    if (!drafts.has(key)) drafts.set(key, text)
+  } else if (!composerValue && !composerEdit) {
+    composerValue = text
+  }
+}
 
 $effect.pre(() => {
   const nextKey = channelKey
   untrack(() => {
     if (nextKey === composerKey) return
     if (composerKey) {
-      // Text being edited belongs to an existing message; it is not a draft.
-      if (composerValue && !composerEdit) drafts.set(composerKey, composerValue)
+      // Text of a message being edited, or already on its way with an upload,
+      // is not a draft.
+      const isDraft = composerValue && !composerEdit && !activeUpload
+      if (isDraft) drafts.set(composerKey, composerValue)
       else drafts.delete(composerKey)
     }
     composerKey = nextKey
+    activeUpload = null
     composerEdit = null
     composerValue = nextKey ? (drafts.get(nextKey) ?? '') : ''
     composerSelection = { start: 0, end: 0 }
@@ -827,20 +846,22 @@ async function sendComposerMessage() {
     }
     setOperationStatus('Uploading attachment...')
     const uploadKey = channelKey
+    const caption = composerValue
+    const upload = Symbol('upload')
+    const isCurrent = () => activeUpload === upload
+    activeUpload = upload
     attachmentUploadInFlight = true
     attachmentUploadProgress = 0
     try {
       await messageState.uploadAttachment(activeGuild, activeChannel, {
         file: selectedAttachment,
-        content: composerValue,
+        content: caption,
         onProgress: (percentage) => {
-          if (channelKey !== uploadKey) return
+          if (!isCurrent()) return
           attachmentUploadProgress = Math.max(0, Math.min(100, percentage))
         },
       })
-      if (uploadKey) drafts.delete(uploadKey)
-      // The user may have moved on; leave the other conversation's composer be.
-      if (channelKey !== uploadKey) return
+      if (!isCurrent()) return
       composerValue = ''
       composerSelection = { start: 0, end: 0 }
       clearSelectedAttachment()
@@ -853,11 +874,15 @@ async function sendComposerMessage() {
     } catch (error) {
       const message = messageFromError(error, 'Failed to upload attachment')
       toastState.show({ variant: 'error', message })
-      if (channelKey !== uploadKey) return
+      if (!isCurrent()) {
+        restoreDraft(uploadKey, caption)
+        return
+      }
       attachmentError = message
       setOperationStatus(message, 'error')
     } finally {
-      if (channelKey === uploadKey) {
+      if (isCurrent()) {
+        activeUpload = null
         attachmentUploadInFlight = false
         attachmentUploadProgress = null
       }
@@ -865,30 +890,43 @@ async function sendComposerMessage() {
     return
   }
 
-  setOperationStatus(composerEdit ? 'Saving...' : 'Sending...')
+  setOperationStatus('Sending...')
   const contentToSend = composerValue
-  const sendChannel = activeGuild
-  const sendConversation = activeChannel
-  const sendDm = activeDmSlug
-
-  const sent = isChannelMode
-    ? messageState.sendMessage(
-        sendChannel,
-        sendConversation,
+  // Captured, because a retry can happen after moving to another conversation.
+  const target = {
+    key: channelKey,
+    isChannel: isChannelMode,
+    guild: activeGuild,
+    channel: activeChannel,
+    dm: activeDmSlug,
+  }
+  const send = (): boolean => {
+    if (target.isChannel) {
+      return messageState.sendMessage(
+        target.guild,
+        target.channel,
         contentToSend,
         author,
       )
-    : sendDm
-      ? messageState.sendDmMessage(sendDm, contentToSend, author)
-      : false
-
-  if (sent) {
-    if (composerValue === contentToSend) {
-      composerValue = ''
     }
+    if (!target.dm) return false
+    return messageState.sendDmMessage(target.dm, contentToSend, author)
+  }
+  const settle = (): void => {
+    if (channelKey !== target.key) {
+      if (target.key && drafts.get(target.key) === contentToSend) {
+        drafts.delete(target.key)
+      }
+      return
+    }
+    if (composerValue === contentToSend) composerValue = ''
     composerSelection = { start: 0, end: 0 }
     resetTypingStartThrottle()
     setOperationStatus('Sent.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
+  }
+
+  if (send()) {
+    settle()
     return
   }
 
@@ -900,23 +938,7 @@ async function sendComposerMessage() {
     message: sendFailureMessage,
     actionLabel: 'Retry?',
     onAction: () => {
-      const retried = isChannelMode
-        ? messageState.sendMessage(
-            sendChannel,
-            sendConversation,
-            contentToSend,
-            author,
-          )
-        : sendDm
-          ? messageState.sendDmMessage(sendDm, contentToSend, author)
-          : false
-      if (!retried) return
-      if (composerValue === contentToSend) {
-        composerValue = ''
-      }
-      composerSelection = { start: 0, end: 0 }
-      resetTypingStartThrottle()
-      setOperationStatus('Sent.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
+      if (send()) settle()
     },
   })
 }
@@ -1365,6 +1387,8 @@ const observeViewport: Attachment<HTMLDivElement> = (node) => {
   if (typeof ResizeObserver === 'undefined') return
   const observer = new ResizeObserver(() => {
     requestAnimationFrame(() => {
+      // Hidden elements measure 0, which would look like being at the bottom.
+      if (!visible) return
       if (pinnedToBottom) scrollToBottom()
       else updateViewportMetrics(node)
     })
@@ -1419,7 +1443,7 @@ async function loadOlderHistoryIfNeeded(): Promise<void> {
 
 function handleTimelineScroll(event: Event): void {
   const target = event.currentTarget as HTMLDivElement | null
-  if (!target) return
+  if (!target || !visible) return
   updateViewportMetrics(target, activeGuild, activeChannel)
   if (target.scrollTop <= HISTORY_LOAD_TRIGGER_PX) {
     void loadOlderHistoryIfNeeded()
@@ -1668,12 +1692,14 @@ $effect(() => {
 })
 
 $effect(() => {
-  if (!isConversationMode) {
+  if (!isConversationMode || !visible) {
+    // Not on screen, so not "active": new messages have to count as unread.
+    // Forgetting the key restores the scroll position when it is shown again.
     restoringTimelineKey = null
     lastTailMessageId = null
     skipNextTailChange = false
     messageState.setActiveDm(null)
-    wsClient.setDmSubscription?.(null)
+    if (!isConversationMode) wsClient.setDmSubscription?.(null)
     return
   }
 
@@ -1751,7 +1777,7 @@ $effect(() => {
 })
 
 $effect(() => {
-  if (!isConversationMode) return
+  if (!isConversationMode || !visible) return
 
   const _messageVersion = messageState.version
   const _blockVersion = blockState.version
