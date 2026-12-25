@@ -168,8 +168,8 @@ pub async fn create_voice_kick(
     gateway::disconnect_user_from_voice_channel(
         &state.pool,
         state.voice_runtime.as_ref(),
-        &guild_slug,
-        &created.channel_slug,
+        &created.guild_slug,
+        &created.channel_id,
         &created.target_user_id,
     )
     .await?;

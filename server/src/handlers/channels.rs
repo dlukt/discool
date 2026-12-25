@@ -204,7 +204,7 @@ pub async fn upsert_channel_permission_override(
         &state.pool,
         state.voice_runtime.as_ref(),
         &guild_slug,
-        Some(&channel_slug),
+        Some(&saved.channel_id),
     )
     .await;
     Ok((StatusCode::OK, Json(json!({ "data": saved }))).into_response())
@@ -228,7 +228,7 @@ pub async fn delete_channel_permission_override(
             &state.pool,
             state.voice_runtime.as_ref(),
             &guild_slug,
-            Some(&channel_slug),
+            Some(&deleted.channel_id),
         )
         .await;
     }

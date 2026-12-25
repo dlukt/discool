@@ -724,6 +724,15 @@ pub async fn filter_channel_viewer_user_ids(
         .await?
         .ok_or(AppError::NotFound)?;
 
+    filter_channel_viewer_user_ids_by_id(pool, &guild, &channel.id, viewer_user_ids).await
+}
+
+pub(crate) async fn filter_channel_viewer_user_ids_by_id(
+    pool: &DbPool,
+    guild: &Guild,
+    channel_id: &str,
+    viewer_user_ids: &[String],
+) -> Result<HashSet<String>, AppError> {
     let mut allowed_viewers = HashSet::new();
     let mut seen_viewers = HashSet::new();
     for viewer_user_id in viewer_user_ids {
@@ -734,11 +743,11 @@ pub async fn filter_channel_viewer_user_ids(
         if !seen_viewers.insert(normalized_user_id.to_string()) {
             continue;
         }
-        if !permissions::can_view_guild(pool, &guild, normalized_user_id).await? {
+        if !permissions::can_view_guild(pool, guild, normalized_user_id).await? {
             continue;
         }
         let effective_permissions =
-            resolve_effective_channel_permissions(pool, &guild, &channel.id, normalized_user_id)
+            resolve_effective_channel_permissions(pool, guild, channel_id, normalized_user_id)
                 .await?;
         if permissions::has_permission(effective_permissions, permissions::VIEW_CHANNEL) {
             allowed_viewers.insert(normalized_user_id.to_string());

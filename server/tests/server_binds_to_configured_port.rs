@@ -6064,7 +6064,7 @@ async fn websocket_voice_participants_receive_snapshots_without_guild_subscripti
 }
 
 #[tokio::test]
-async fn voice_kick_allows_rejoin_and_access_revocation_ends_the_session() {
+async fn voice_sessions_survive_channel_renames_until_access_is_revoked() {
     use serde_json::json;
 
     let port = pick_free_port();
@@ -6255,6 +6255,9 @@ async fn voice_kick_allows_rejoin_and_access_revocation_ends_the_session() {
             .await
             .expect("voice kick should rebroadcast participant snapshot");
     assert_eq!(post_kick_snapshot["d"]["participant_count"], json!(1));
+    websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
+        .await
+        .expect("owner sees the voice kick");
 
     let target_guilds = http_response_with_bearer(&addr, "/api/v1/guilds", &target_token).await;
     assert_eq!(response_status(&target_guilds), 200);
@@ -6291,6 +6294,90 @@ async fn voice_kick_allows_rejoin_and_access_revocation_ends_the_session() {
             .await
             .expect("rejoin should publish updated participant snapshot");
     assert_eq!(rejoin_snapshot["d"]["participant_count"], json!(2));
+    websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
+        .await
+        .expect("owner sees the target rejoin");
+
+    let channels_path = format!("/api/v1/guilds/{guild_slug}/channels");
+    let renamed = http_patch_with_bearer(
+        &addr,
+        &format!("{channels_path}/{voice_slug}"),
+        &json!({"name": "Renamed Voice Room"}).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&renamed), 200);
+    let renamed: serde_json::Value = serde_json::from_str(response_body(&renamed)).unwrap();
+    let renamed_slug = renamed["data"]["slug"].as_str().unwrap();
+    assert_ne!(renamed_slug, voice_slug);
+    assert_eq!(renamed["data"]["id"], voice_json["data"]["id"]);
+
+    let roles_path = format!("/api/v1/guilds/{guild_slug}/roles");
+    let role = http_post_with_bearer(
+        &addr,
+        &roles_path,
+        &json!({"name": "Unassigned Role", "color": "#3366ff"}).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&role), 201);
+    let role: serde_json::Value = serde_json::from_str(response_body(&role)).unwrap();
+    let role_id = role["data"]["id"].as_str().unwrap();
+    let res = http_patch_with_bearer(
+        &addr,
+        &format!("{roles_path}/{role_id}"),
+        &json!({"permissions_bitflag": discool_server::permissions::SEND_MESSAGES}).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&res), 200);
+
+    websocket_send_text_frame(
+        &mut target_stream,
+        &json!({
+            "op": "c_voice_state_update",
+            "d": {
+                "guild_slug": guild_slug,
+                "channel_slug": voice_slug,
+                "is_muted": false,
+                "is_deafened": false,
+                "is_speaking": true,
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    let state = websocket_read_json_with_any_op(
+        &mut target_stream,
+        &["voice_state_update", "voice_connection_state", "error"],
+        1_500,
+    )
+    .await
+    .expect("the existing session should still publish updates after a rename and role edit");
+    assert_eq!(state["op"], "voice_state_update", "{state}");
+    assert_eq!(state["d"]["channel_slug"], voice_slug);
+    assert_eq!(state["d"]["participant_count"], 2);
+
+    // The owner reloads the channel list and rejoins with the new slug. Both
+    // sessions should continue to share a roster.
+    let speaking = websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
+        .await
+        .expect("owner sees the existing participant's voice update after the rename");
+    assert_eq!(speaking["d"]["participant_count"], 2);
+    websocket_send_text_frame(
+        &mut owner_stream,
+        &json!({
+            "op": "c_voice_join",
+            "d": {"guild_slug": guild_slug, "channel_slug": renamed_slug},
+        })
+        .to_string(),
+    )
+    .await;
+    let shared_roster = websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
+        .await
+        .expect("joining by the renamed slug should include existing participants");
+    assert_eq!(shared_roster["d"]["channel_slug"], renamed_slug);
+    assert_eq!(shared_roster["d"]["participant_count"], 2);
 
     let roles_res = http_get_with_bearer(
         &addr,
@@ -6308,9 +6395,8 @@ async fn voice_kick_allows_rejoin_and_access_revocation_ends_the_session() {
         .unwrap()["id"]
         .as_str()
         .unwrap();
-    let overrides_path = format!(
-        "/api/v1/guilds/{guild_slug}/channels/{voice_slug}/permission-overrides/{everyone_id}"
-    );
+    let overrides_path =
+        format!("{channels_path}/{renamed_slug}/permission-overrides/{everyone_id}");
     let deny_view = json!({
         "allow_bitflag": 0,
         "deny_bitflag": discool_server::permissions::VIEW_CHANNEL,
@@ -6325,6 +6411,13 @@ async fn voice_kick_allows_rejoin_and_access_revocation_ends_the_session() {
             .expect("losing VIEW_CHANNEL should disconnect the participant");
     assert_eq!(disconnected["d"]["state"], "disconnected");
     assert_eq!(disconnected["d"]["reason"], "kicked");
+    assert_eq!(disconnected["d"]["channel_slug"], voice_slug);
+    let remaining_roster =
+        websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
+            .await
+            .expect("the renamed channel roster should remove the disconnected participant");
+    assert_eq!(remaining_roster["d"]["channel_slug"], renamed_slug);
+    assert_eq!(remaining_roster["d"]["participant_count"], 1);
     assert!(
         websocket_read_json_with_op(&mut target_stream, "voice_state_update", 250)
             .await

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,7 +14,8 @@ use crate::{
     config::AttachmentConfig,
     db::DbPool,
     models::{
-        channel, guild,
+        channel,
+        guild::{self, Guild},
         guild_member::{self, UserProfile},
     },
     services::{dm_service, message_service, moderation_service, presence_service},
@@ -23,7 +24,9 @@ use crate::{
             VoiceIceCandidatePayload as ServerVoiceIceCandidatePayload, VoiceParticipantPayload,
             VoiceStateUpdatePayload as ServerVoiceStateUpdatePayload,
         },
-        voice_channel::{VoiceChannelRef, VoiceParticipantStateUpdate, VoiceRuntime},
+        voice_channel::{
+            DisconnectedVoiceSessions, VoiceChannelRef, VoiceParticipantStateUpdate, VoiceRuntime,
+        },
     },
 };
 
@@ -655,19 +658,17 @@ fn handle_resume(connection_id: &str, envelope: &ClientEnvelope) {
 async fn build_voice_state_update_payload(
     pool: &DbPool,
     voice_runtime: &VoiceRuntime,
-    guild_slug: &str,
+    guild: &Guild,
+    channel_id: &str,
     channel_slug: &str,
-) -> Result<Option<ServerVoiceStateUpdatePayload>, AppError> {
-    let Some(guild_record) = guild::find_guild_by_slug(pool, guild_slug).await? else {
-        return Ok(None);
-    };
-    let member_profiles = guild_member::list_guild_member_profiles(pool, &guild_record.id).await?;
+) -> Result<ServerVoiceStateUpdatePayload, AppError> {
+    let member_profiles = guild_member::list_guild_member_profiles(pool, &guild.id).await?;
     let profile_by_user: HashMap<String, UserProfile> = member_profiles
         .into_iter()
         .map(|member| (member.user_id.clone(), UserProfile::from(member)))
         .collect();
 
-    let participant_states = voice_runtime.participants_for_channel(guild_slug, channel_slug);
+    let participant_states = voice_runtime.participants_for_channel(channel_id);
     let mut participants = Vec::with_capacity(participant_states.len());
     for participant in participant_states {
         let profile = match profile_by_user.get(&participant.user_id) {
@@ -691,55 +692,64 @@ async fn build_voice_state_update_payload(
         });
     }
 
-    Ok(Some(ServerVoiceStateUpdatePayload {
-        guild_slug: guild_slug.to_string(),
+    Ok(ServerVoiceStateUpdatePayload {
+        guild_slug: guild.slug.clone(),
         channel_slug: channel_slug.to_string(),
         participant_count: u32::try_from(participants.len()).unwrap_or(u32::MAX),
         participants,
-    }))
+    })
 }
 
 async fn broadcast_voice_state_update(
     pool: &DbPool,
     voice_runtime: &VoiceRuntime,
     guild_slug: &str,
-    channel_slug: &str,
+    channel_id: &str,
 ) -> Result<(), AppError> {
+    let Some(guild) = guild::find_guild_by_slug(pool, guild_slug).await? else {
+        return Ok(());
+    };
+    let Some(channel_slug) = channel::find_channel_slug_by_id(pool, &guild.id, channel_id).await?
+    else {
+        return Ok(());
+    };
     // People in the call may be looking at another guild or a DM, and after a
     // reconnect they are only subscribed to what is on their screen.
-    let mut targets: HashMap<String, String> = registry::guild_connection_targets(guild_slug)
+    let mut targets: HashMap<_, _> = registry::guild_connection_targets(guild_slug)
         .into_iter()
-        .map(|target| (target.connection_id, target.user_id))
+        .map(|target| (target.connection_id, (target.user_id, channel_slug.clone())))
         .collect();
-    targets.extend(voice_runtime.connections_for_channel(guild_slug, channel_slug));
+    targets.extend(
+        voice_runtime
+            .connections_for_channel(channel_id)
+            .into_iter()
+            .map(|target| (target.connection_id, (target.user_id, target.channel_slug))),
+    );
     if targets.is_empty() {
         return Ok(());
     }
 
-    let viewer_ids = targets.values().cloned().collect::<Vec<_>>();
-    let allowed_viewers = match message_service::filter_channel_viewer_user_ids(
+    let viewer_ids = targets
+        .values()
+        .map(|(user_id, _)| user_id.clone())
+        .collect::<Vec<_>>();
+    let allowed_viewers = message_service::filter_channel_viewer_user_ids_by_id(
         pool,
-        guild_slug,
-        channel_slug,
+        &guild,
+        channel_id,
         &viewer_ids,
     )
-    .await
-    {
-        Ok(viewers) => viewers,
-        Err(AppError::NotFound) => return Ok(()),
-        Err(error) => return Err(error),
-    };
+    .await?;
     if allowed_viewers.is_empty() {
         return Ok(());
     }
 
-    let Some(payload) =
-        build_voice_state_update_payload(pool, voice_runtime, guild_slug, channel_slug).await?
-    else {
-        return Ok(());
-    };
-    for (connection_id, user_id) in targets {
+    let mut payload =
+        build_voice_state_update_payload(pool, voice_runtime, &guild, channel_id, &channel_slug)
+            .await?;
+    for (connection_id, (user_id, signaling_slug)) in targets {
         if allowed_viewers.contains(&user_id) {
+            payload.channel_slug = signaling_slug;
             registry::send_event(&connection_id, ServerOp::VoiceStateUpdate, &payload);
         }
     }
@@ -749,13 +759,13 @@ async fn broadcast_voice_state_update(
 fn switched_channels_to_rebroadcast(
     previous_channels: Vec<VoiceChannelRef>,
     target_guild_slug: &str,
-    target_channel_slug: &str,
+    target_channel_id: &str,
 ) -> Vec<VoiceChannelRef> {
     previous_channels
         .into_iter()
         .filter(|previous_channel| {
             previous_channel.guild_slug == target_guild_slug
-                && previous_channel.channel_slug != target_channel_slug
+                && previous_channel.channel_id != target_channel_id
         })
         .collect()
 }
@@ -780,10 +790,10 @@ async fn handle_voice_join(
         ));
     }
 
-    let allowed = message_service::filter_channel_viewer_user_ids(
+    let allowed = message_service::filter_channel_viewer_user_ids_by_id(
         pool,
-        &payload.guild_slug,
-        &payload.channel_slug,
+        &guild,
+        &channel.id,
         &[user_id.to_string()],
     )
     .await?;
@@ -796,7 +806,7 @@ async fn handle_voice_join(
     let previous_channels = switched_channels_to_rebroadcast(
         voice_runtime.channels_for_connection(connection_id),
         &payload.guild_slug,
-        &payload.channel_slug,
+        &channel.id,
     );
     let start = voice_runtime
         .start_signaling(
@@ -804,6 +814,7 @@ async fn handle_voice_join(
             user_id,
             &payload.guild_slug,
             &payload.channel_slug,
+            &channel.id,
         )
         .await
         .map_err(AppError::ValidationError)?;
@@ -822,17 +833,11 @@ async fn handle_voice_join(
             pool,
             voice_runtime,
             &previous_channel.guild_slug,
-            &previous_channel.channel_slug,
+            &previous_channel.channel_id,
         )
         .await?;
     }
-    broadcast_voice_state_update(
-        pool,
-        voice_runtime,
-        &payload.guild_slug,
-        &payload.channel_slug,
-    )
-    .await?;
+    broadcast_voice_state_update(pool, voice_runtime, &payload.guild_slug, &channel.id).await?;
     Ok(())
 }
 
@@ -854,7 +859,7 @@ async fn handle_voice_leave(
     payload: VoiceLeavePayload,
 ) -> Result<(), AppError> {
     let _access = voice_runtime.session_access.read().await;
-    voice_runtime
+    let channel_id = voice_runtime
         .leave_session(connection_id, &payload.guild_slug, &payload.channel_slug)
         .await;
     registry::send_event(
@@ -866,13 +871,9 @@ async fn handle_voice_leave(
             "state": "disconnected",
         }),
     );
-    broadcast_voice_state_update(
-        pool,
-        voice_runtime,
-        &payload.guild_slug,
-        &payload.channel_slug,
-    )
-    .await?;
+    if let Some(channel_id) = channel_id {
+        broadcast_voice_state_update(pool, voice_runtime, &payload.guild_slug, &channel_id).await?;
+    }
     Ok(())
 }
 
@@ -880,7 +881,7 @@ pub async fn disconnect_user_from_voice_channel(
     pool: &DbPool,
     voice_runtime: &VoiceRuntime,
     guild_slug: &str,
-    channel_slug: &str,
+    channel_id: &str,
     target_user_id: &str,
 ) -> Result<(), AppError> {
     let target_user_id = target_user_id.trim();
@@ -891,11 +892,11 @@ pub async fn disconnect_user_from_voice_channel(
     }
 
     let _access = voice_runtime.session_access.write().await;
-    let disconnected_connections = voice_runtime
-        .disconnect_user_from_channel(guild_slug, channel_slug, target_user_id)
+    let disconnected = voice_runtime
+        .disconnect_user_from_channel(guild_slug, channel_id, target_user_id)
         .await;
-    notify_voice_eviction(guild_slug, channel_slug, &disconnected_connections);
-    broadcast_voice_state_update(pool, voice_runtime, guild_slug, channel_slug).await
+    notify_voice_evictions(guild_slug, disconnected);
+    broadcast_voice_state_update(pool, voice_runtime, guild_slug, channel_id).await
 }
 
 pub async fn disconnect_user_from_voice_guild(
@@ -905,12 +906,11 @@ pub async fn disconnect_user_from_voice_guild(
     target_user_id: &str,
 ) {
     let _access = voice_runtime.session_access.write().await;
-    let disconnected_by_channel = voice_runtime
+    let disconnected = voice_runtime
         .disconnect_user_from_guild(guild_slug, target_user_id)
         .await;
-    for (channel_slug, connection_ids) in disconnected_by_channel {
-        notify_voice_eviction(guild_slug, &channel_slug, &connection_ids);
-        broadcast_voice_eviction(pool, voice_runtime, guild_slug, &channel_slug).await;
+    for channel_id in notify_voice_evictions(guild_slug, disconnected) {
+        broadcast_voice_eviction(pool, voice_runtime, guild_slug, &channel_id).await;
     }
 }
 
@@ -918,75 +918,101 @@ pub async fn revalidate_voice_permissions(
     pool: &DbPool,
     voice_runtime: &VoiceRuntime,
     guild_slug: &str,
-    channel_slug: Option<&str>,
+    channel_id: Option<&str>,
 ) {
     let _access = voice_runtime.session_access.write().await;
-    for active_channel in voice_runtime.active_channels_in_guild(guild_slug) {
-        if channel_slug.is_some_and(|slug| slug != active_channel) {
+    let active_channels = voice_runtime.active_channel_ids_in_guild(guild_slug);
+    if active_channels.is_empty() {
+        return;
+    }
+
+    let guild = match guild::find_guild_by_slug(pool, guild_slug).await {
+        Ok(Some(guild)) => guild,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!(?error, %guild_slug, "Failed to load guild for voice permission revalidation");
+            return;
+        }
+    };
+    for active_channel_id in active_channels {
+        if channel_id.is_some_and(|id| id != active_channel_id) {
             continue;
         }
-        let participant_ids = voice_runtime
-            .participants_for_channel(guild_slug, &active_channel)
-            .into_iter()
-            .map(|participant| participant.user_id)
-            .collect::<Vec<_>>();
-        let allowed_viewers = match message_service::filter_channel_viewer_user_ids(
-            pool,
-            guild_slug,
-            &active_channel,
-            &participant_ids,
-        )
-        .await
-        {
+        let allowed_viewers = async {
+            if channel::find_channel_slug_by_id(pool, &guild.id, &active_channel_id)
+                .await?
+                .is_none()
+            {
+                return Ok(HashSet::new());
+            }
+            let participant_ids = voice_runtime
+                .participants_for_channel(&active_channel_id)
+                .into_iter()
+                .map(|participant| participant.user_id)
+                .collect::<Vec<_>>();
+            message_service::filter_channel_viewer_user_ids_by_id(
+                pool,
+                &guild,
+                &active_channel_id,
+                &participant_ids,
+            )
+            .await
+        }
+        .await;
+        let allowed_viewers = match allowed_viewers {
             Ok(viewers) => viewers,
-            Err(AppError::NotFound) => HashSet::new(),
             Err(error) => {
                 tracing::warn!(
                     ?error,
                     %guild_slug,
-                    channel_slug = %active_channel,
+                    channel_id = %active_channel_id,
                     "Failed to revalidate voice permissions"
                 );
                 continue;
             }
         };
-        let disconnected_connections = voice_runtime
-            .retain_channel_users(guild_slug, &active_channel, &allowed_viewers)
+        let disconnected = voice_runtime
+            .retain_channel_users(guild_slug, &active_channel_id, &allowed_viewers)
             .await;
-        if !disconnected_connections.is_empty() {
-            notify_voice_eviction(guild_slug, &active_channel, &disconnected_connections);
-            broadcast_voice_eviction(pool, voice_runtime, guild_slug, &active_channel).await;
+        if !disconnected.is_empty() {
+            notify_voice_evictions(guild_slug, disconnected);
+            broadcast_voice_eviction(pool, voice_runtime, guild_slug, &active_channel_id).await;
         }
     }
 }
 
-fn notify_voice_eviction(guild_slug: &str, channel_slug: &str, connection_ids: &[String]) {
-    for connection_id in connection_ids {
+fn notify_voice_evictions(
+    guild_slug: &str,
+    disconnected: DisconnectedVoiceSessions,
+) -> BTreeSet<String> {
+    let mut affected_channel_ids = BTreeSet::new();
+    for ((channel_id, channel_slug), connection_ids) in disconnected {
         // The reason keeps clients from treating this as a dropped connection
         // and rejoining.
-        registry::send_event(
-            connection_id,
-            ServerOp::VoiceConnectionState,
-            &json!({
-                "guild_slug": guild_slug,
-                "channel_slug": channel_slug,
-                "state": "disconnected",
-                "reason": "kicked",
-            }),
-        );
+        let payload = json!({
+            "guild_slug": guild_slug,
+            "channel_slug": channel_slug,
+            "state": "disconnected",
+            "reason": "kicked",
+        });
+        for connection_id in connection_ids {
+            registry::send_event(&connection_id, ServerOp::VoiceConnectionState, &payload);
+        }
+        affected_channel_ids.insert(channel_id);
     }
+    affected_channel_ids
 }
 
 async fn broadcast_voice_eviction(
     pool: &DbPool,
     voice_runtime: &VoiceRuntime,
     guild_slug: &str,
-    channel_slug: &str,
+    channel_id: &str,
 ) {
     if let Err(error) =
-        broadcast_voice_state_update(pool, voice_runtime, guild_slug, channel_slug).await
+        broadcast_voice_state_update(pool, voice_runtime, guild_slug, channel_id).await
     {
-        tracing::warn!(?error, %guild_slug, %channel_slug, "Failed to broadcast updated voice participants");
+        tracing::warn!(?error, %guild_slug, %channel_id, "Failed to broadcast updated voice participants");
     }
 }
 
@@ -1044,7 +1070,7 @@ async fn handle_voice_state_update(
     payload: VoiceStateUpdateClientPayload,
 ) -> Result<(), AppError> {
     let _access = voice_runtime.session_access.read().await;
-    voice_runtime
+    let channel_id = voice_runtime
         .update_participant_state(
             connection_id,
             user_id,
@@ -1057,13 +1083,7 @@ async fn handle_voice_state_update(
             },
         )
         .map_err(AppError::ValidationError)?;
-    broadcast_voice_state_update(
-        pool,
-        voice_runtime,
-        &payload.guild_slug,
-        &payload.channel_slug,
-    )
-    .await
+    broadcast_voice_state_update(pool, voice_runtime, &payload.guild_slug, &channel_id).await
 }
 
 async fn process_client_message(
@@ -1350,14 +1370,14 @@ pub async fn handle_socket(
             &pool,
             voice_runtime.as_ref(),
             &channel.guild_slug,
-            &channel.channel_slug,
+            &channel.channel_id,
         )
         .await
         {
             tracing::debug!(
                 connection_id,
                 guild_slug = %channel.guild_slug,
-                channel_slug = %channel.channel_slug,
+                channel_id = %channel.channel_id,
                 error = ?error,
                 "Failed to broadcast voice state update during websocket cleanup"
             );
@@ -1468,23 +1488,23 @@ mod tests {
         let channels = vec![
             VoiceChannelRef {
                 guild_slug: "guild".to_string(),
-                channel_slug: "voice-a".to_string(),
+                channel_id: "voice-a-id".to_string(),
             },
             VoiceChannelRef {
                 guild_slug: "guild".to_string(),
-                channel_slug: "voice-b".to_string(),
+                channel_id: "voice-b-id".to_string(),
             },
             VoiceChannelRef {
                 guild_slug: "other-guild".to_string(),
-                channel_slug: "voice-z".to_string(),
+                channel_id: "voice-z-id".to_string(),
             },
         ];
 
         assert_eq!(
-            switched_channels_to_rebroadcast(channels, "guild", "voice-b"),
+            switched_channels_to_rebroadcast(channels, "guild", "voice-b-id"),
             vec![VoiceChannelRef {
                 guild_slug: "guild".to_string(),
-                channel_slug: "voice-a".to_string(),
+                channel_id: "voice-a-id".to_string(),
             }]
         );
     }

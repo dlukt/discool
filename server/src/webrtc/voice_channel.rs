@@ -24,6 +24,8 @@ struct VoiceSession {
     peer_connection: Arc<dyn PeerConnection>,
     user_id: String,
     guild_slug: String,
+    channel_id: String,
+    // Keep the signaling slug for clients that joined before a rename.
     channel_slug: String,
     is_muted: bool,
     is_deafened: bool,
@@ -36,6 +38,7 @@ impl fmt::Debug for VoiceSession {
         f.debug_struct("VoiceSession")
             .field("user_id", &self.user_id)
             .field("guild_slug", &self.guild_slug)
+            .field("channel_id", &self.channel_id)
             .field("channel_slug", &self.channel_slug)
             .field("is_muted", &self.is_muted)
             .field("is_deafened", &self.is_deafened)
@@ -102,8 +105,17 @@ pub struct VoiceParticipantStateUpdate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceChannelRef {
     pub guild_slug: String,
+    pub channel_id: String,
+}
+
+pub struct VoiceConnectionTarget {
+    pub connection_id: String,
+    pub user_id: String,
     pub channel_slug: String,
 }
+
+// Keys are the stable channel ID and the slug the disconnected clients joined with.
+pub type DisconnectedVoiceSessions = BTreeMap<(String, String), Vec<String>>;
 
 #[derive(Debug)]
 pub struct VoiceRuntime {
@@ -131,6 +143,7 @@ impl VoiceRuntime {
         user_id: &str,
         guild_slug: &str,
         channel_slug: &str,
+        channel_id: &str,
     ) -> Result<SignalingStart, String> {
         self.close_sessions_for_connection_guild(connection_id, guild_slug)
             .await;
@@ -167,6 +180,7 @@ impl VoiceRuntime {
                 peer_connection,
                 user_id: user_id.to_string(),
                 guild_slug: guild_slug.to_string(),
+                channel_id: channel_id.to_string(),
                 channel_slug: channel_slug.to_string(),
                 is_muted: false,
                 is_deafened: false,
@@ -254,9 +268,14 @@ impl VoiceRuntime {
         Ok(())
     }
 
-    pub async fn leave_session(&self, connection_id: &str, guild_slug: &str, channel_slug: &str) {
+    pub async fn leave_session(
+        &self,
+        connection_id: &str,
+        guild_slug: &str,
+        channel_slug: &str,
+    ) -> Option<String> {
         let key = session_key(connection_id, guild_slug, channel_slug);
-        self.close_session_by_key(&key, connection_id).await;
+        self.close_session_by_key(&key, connection_id).await
     }
 
     pub fn update_participant_state(
@@ -266,7 +285,7 @@ impl VoiceRuntime {
         guild_slug: &str,
         channel_slug: &str,
         next_state: VoiceParticipantStateUpdate,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let key = session_key(connection_id, guild_slug, channel_slug);
         let mut session = self
             .sessions
@@ -278,18 +297,14 @@ impl VoiceRuntime {
         session.is_muted = next_state.is_muted || next_state.is_deafened;
         session.is_deafened = next_state.is_deafened;
         session.is_speaking = next_state.is_speaking && !session.is_muted;
-        Ok(())
+        Ok(session.channel_id.clone())
     }
 
-    pub fn participants_for_channel(
-        &self,
-        guild_slug: &str,
-        channel_slug: &str,
-    ) -> Vec<VoiceParticipantState> {
+    pub fn participants_for_channel(&self, channel_id: &str) -> Vec<VoiceParticipantState> {
         let mut by_user: BTreeMap<String, VoiceParticipantState> = BTreeMap::new();
         for session in self.sessions.iter() {
             let value = session.value();
-            if value.guild_slug != guild_slug || value.channel_slug != channel_slug {
+            if value.channel_id != channel_id {
                 continue;
             }
             by_user
@@ -309,28 +324,26 @@ impl VoiceRuntime {
         by_user.into_values().collect()
     }
 
-    pub fn connections_for_channel(
-        &self,
-        guild_slug: &str,
-        channel_slug: &str,
-    ) -> Vec<(String, String)> {
+    pub fn connections_for_channel(&self, channel_id: &str) -> Vec<VoiceConnectionTarget> {
         self.sessions
             .iter()
-            .filter(|session| {
-                session.guild_slug == guild_slug && session.channel_slug == channel_slug
-            })
+            .filter(|session| session.channel_id == channel_id)
             .filter_map(|session| {
                 let connection_id = connection_id_from_session_key(session.key())?;
-                Some((connection_id.to_string(), session.user_id.clone()))
+                Some(VoiceConnectionTarget {
+                    connection_id: connection_id.to_string(),
+                    user_id: session.user_id.clone(),
+                    channel_slug: session.channel_slug.clone(),
+                })
             })
             .collect()
     }
 
-    pub fn active_channels_in_guild(&self, guild_slug: &str) -> BTreeSet<String> {
+    pub fn active_channel_ids_in_guild(&self, guild_slug: &str) -> BTreeSet<String> {
         self.sessions
             .iter()
             .filter(|session| session.guild_slug == guild_slug)
-            .map(|session| session.channel_slug.clone())
+            .map(|session| session.channel_id.clone())
             .collect()
     }
 
@@ -342,13 +355,13 @@ impl VoiceRuntime {
                 continue;
             }
             let value = session.value();
-            channels.insert((value.guild_slug.clone(), value.channel_slug.clone()));
+            channels.insert((value.guild_slug.clone(), value.channel_id.clone()));
         }
         channels
             .into_iter()
-            .map(|(guild_slug, channel_slug)| VoiceChannelRef {
+            .map(|(guild_slug, channel_id)| VoiceChannelRef {
                 guild_slug,
-                channel_slug,
+                channel_id,
             })
             .collect()
     }
@@ -356,22 +369,20 @@ impl VoiceRuntime {
     pub async fn disconnect_user_from_channel(
         &self,
         guild_slug: &str,
-        channel_slug: &str,
+        channel_id: &str,
         user_id: &str,
-    ) -> Vec<String> {
+    ) -> DisconnectedVoiceSessions {
         self.disconnect_matching_sessions(guild_slug, |session| {
-            session.channel_slug == channel_slug && session.user_id == user_id
+            session.channel_id == channel_id && session.user_id == user_id
         })
         .await
-        .remove(channel_slug)
-        .unwrap_or_default()
     }
 
     pub async fn disconnect_user_from_guild(
         &self,
         guild_slug: &str,
         user_id: &str,
-    ) -> BTreeMap<String, Vec<String>> {
+    ) -> DisconnectedVoiceSessions {
         self.disconnect_matching_sessions(guild_slug, |session| session.user_id == user_id)
             .await
     }
@@ -379,22 +390,20 @@ impl VoiceRuntime {
     pub async fn retain_channel_users(
         &self,
         guild_slug: &str,
-        channel_slug: &str,
+        channel_id: &str,
         allowed_user_ids: &HashSet<String>,
-    ) -> Vec<String> {
+    ) -> DisconnectedVoiceSessions {
         self.disconnect_matching_sessions(guild_slug, |session| {
-            session.channel_slug == channel_slug && !allowed_user_ids.contains(&session.user_id)
+            session.channel_id == channel_id && !allowed_user_ids.contains(&session.user_id)
         })
         .await
-        .remove(channel_slug)
-        .unwrap_or_default()
     }
 
     async fn disconnect_matching_sessions(
         &self,
         guild_slug: &str,
         matches: impl Fn(&VoiceSession) -> bool,
-    ) -> BTreeMap<String, Vec<String>> {
+    ) -> DisconnectedVoiceSessions {
         let sessions = self
             .sessions
             .iter()
@@ -407,16 +416,21 @@ impl VoiceRuntime {
                 Some((
                     entry.key().clone(),
                     connection_id,
+                    value.channel_id.clone(),
                     value.channel_slug.clone(),
                 ))
             })
             .collect::<Vec<_>>();
 
         let mut disconnected_connections = BTreeMap::<_, Vec<_>>::new();
-        for (key, connection_id, channel_slug) in sessions {
-            if self.close_session_by_key(&key, &connection_id).await {
+        for (key, connection_id, channel_id, channel_slug) in sessions {
+            if self
+                .close_session_by_key(&key, &connection_id)
+                .await
+                .is_some()
+            {
                 disconnected_connections
-                    .entry(channel_slug)
+                    .entry((channel_id, channel_slug))
                     .or_default()
                     .push(connection_id);
             }
@@ -476,14 +490,12 @@ impl VoiceRuntime {
         }
     }
 
-    async fn close_session_by_key(&self, key: &str, connection_id: &str) -> bool {
-        let Some((_, session)) = self.sessions.remove(key) else {
-            return false;
-        };
+    async fn close_session_by_key(&self, key: &str, connection_id: &str) -> Option<String> {
+        let (_, session) = self.sessions.remove(key)?;
         if let Err(error) = session.peer_connection.close().await {
             tracing::debug!(%connection_id, %error, "Failed to close voice peer connection");
         }
-        true
+        Some(session.channel_id)
     }
 }
 
@@ -648,7 +660,7 @@ mod tests {
         // the peers connect.
         let (runtime, _stun_server) = runtime_with_local_stun().await;
         let mut start = runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id")
             .await
             .expect("voice signaling should start");
 
@@ -733,7 +745,7 @@ mod tests {
     async fn start_signaling_returns_offer_and_connecting_state() {
         let runtime = runtime_without_stun();
         let mut start = runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id")
             .await
             .expect("voice signaling should start");
         assert_eq!(start.offer.sdp_type, "offer");
@@ -754,7 +766,7 @@ mod tests {
         // The client gives up on a join after two seconds.
         let mut start = timeout(
             Duration::from_secs(1),
-            runtime.start_signaling("conn-1", "user-1", "guild", "voice-room"),
+            runtime.start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id"),
         )
         .await
         .expect("the offer should not wait for the STUN server")
@@ -807,7 +819,7 @@ mod tests {
     async fn candidates_end_when_the_session_closes() {
         let (runtime, _stun_server) = runtime_with_local_stun().await;
         let mut start = runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id")
             .await
             .expect("voice signaling should start");
         runtime.leave_session("conn-1", "guild", "voice-room").await;
@@ -840,27 +852,23 @@ mod tests {
     async fn start_signaling_switches_connection_to_latest_channel_within_guild() {
         let runtime = runtime_without_stun();
         runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-a")
+            .start_signaling("conn-1", "user-1", "guild", "voice-a", "voice-a-id")
             .await
             .expect("initial signaling should start");
         runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-b")
+            .start_signaling("conn-1", "user-1", "guild", "voice-b", "voice-b-id")
             .await
             .expect("switch signaling should start");
 
-        assert!(
-            runtime
-                .participants_for_channel("guild", "voice-a")
-                .is_empty()
-        );
-        let participants = runtime.participants_for_channel("guild", "voice-b");
+        assert!(runtime.participants_for_channel("voice-a-id").is_empty());
+        let participants = runtime.participants_for_channel("voice-b-id");
         assert_eq!(participants.len(), 1);
         assert_eq!(participants[0].user_id, "user-1");
         assert_eq!(
             runtime.channels_for_connection("conn-1"),
             vec![VoiceChannelRef {
                 guild_slug: "guild".to_string(),
-                channel_slug: "voice-b".to_string(),
+                channel_id: "voice-b-id".to_string(),
             }]
         );
     }
@@ -869,7 +877,7 @@ mod tests {
     async fn participant_state_updates_clear_speaking_when_muted() {
         let runtime = runtime_without_stun();
         runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id")
             .await
             .expect("voice signaling should start");
         runtime
@@ -885,7 +893,7 @@ mod tests {
                 },
             )
             .expect("voice participant state update should work");
-        let participants = runtime.participants_for_channel("guild", "voice-room");
+        let participants = runtime.participants_for_channel("voice-room-id");
         assert_eq!(participants.len(), 1);
         assert_eq!(participants[0].user_id, "user-1");
         assert!(participants[0].is_muted);
@@ -897,40 +905,49 @@ mod tests {
     async fn disconnect_user_from_channel_removes_only_target_sessions() {
         let runtime = runtime_without_stun();
         runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-a")
+            .start_signaling("conn-1", "user-1", "guild", "voice-a", "voice-a-id")
             .await
             .expect("first user session should start");
         runtime
-            .start_signaling("conn-2", "user-1", "guild", "voice-a")
+            .start_signaling("conn-2", "user-1", "guild", "renamed-voice-a", "voice-a-id")
             .await
             .expect("second user session should start");
         runtime
-            .start_signaling("conn-3", "user-2", "guild", "voice-a")
+            .start_signaling("conn-3", "user-2", "guild", "voice-a", "voice-a-id")
             .await
             .expect("other user session should start");
         runtime
-            .start_signaling("conn-4", "user-1", "guild", "voice-b")
+            .start_signaling("conn-4", "user-1", "guild", "voice-b", "voice-b-id")
             .await
             .expect("other channel session should start");
 
         let disconnected = runtime
-            .disconnect_user_from_channel("guild", "voice-a", "user-1")
+            .disconnect_user_from_channel("guild", "voice-a-id", "user-1")
             .await;
         assert_eq!(
             disconnected,
-            vec!["conn-1".to_string(), "conn-2".to_string()]
+            BTreeMap::from([
+                (
+                    ("voice-a-id".into(), "voice-a".into()),
+                    vec!["conn-1".into()]
+                ),
+                (
+                    ("voice-a-id".into(), "renamed-voice-a".into()),
+                    vec!["conn-2".into()]
+                ),
+            ])
         );
 
-        let channel_a_participants = runtime.participants_for_channel("guild", "voice-a");
+        let channel_a_participants = runtime.participants_for_channel("voice-a-id");
         assert_eq!(channel_a_participants.len(), 1);
         assert_eq!(channel_a_participants[0].user_id, "user-2");
 
-        let channel_b_participants = runtime.participants_for_channel("guild", "voice-b");
+        let channel_b_participants = runtime.participants_for_channel("voice-b-id");
         assert_eq!(channel_b_participants.len(), 1);
         assert_eq!(channel_b_participants[0].user_id, "user-1");
 
         let repeated_disconnect = runtime
-            .disconnect_user_from_channel("guild", "voice-a", "user-1")
+            .disconnect_user_from_channel("guild", "voice-a-id", "user-1")
             .await;
         assert!(repeated_disconnect.is_empty());
     }
@@ -938,15 +955,21 @@ mod tests {
     #[tokio::test]
     async fn disconnect_user_from_guild_removes_only_that_users_sessions_in_the_guild() {
         let runtime = runtime_without_stun();
-        for (connection, user, guild, channel) in [
-            ("conn-1", "target", "guild", "voice-a"),
-            ("conn-2", "target", "guild", "voice-b"),
-            ("conn-3", "target", "guild", "voice-a"),
-            ("conn-1", "target", "other-guild", "voice-a"),
-            ("conn-4", "other-user", "guild", "voice-a"),
+        for (connection, user, guild, channel, channel_id) in [
+            ("conn-1", "target", "guild", "voice-a", "voice-a-id"),
+            ("conn-2", "target", "guild", "voice-b", "voice-b-id"),
+            ("conn-3", "target", "guild", "voice-a", "voice-a-id"),
+            (
+                "conn-1",
+                "target",
+                "other-guild",
+                "voice-a",
+                "other-voice-a-id",
+            ),
+            ("conn-4", "other-user", "guild", "voice-a", "voice-a-id"),
         ] {
             runtime
-                .start_signaling(connection, user, guild, channel)
+                .start_signaling(connection, user, guild, channel, channel_id)
                 .await
                 .expect("voice signaling should start");
         }
@@ -954,21 +977,23 @@ mod tests {
         assert_eq!(
             runtime.disconnect_user_from_guild("guild", "target").await,
             BTreeMap::from([
-                ("voice-a".into(), vec!["conn-1".into(), "conn-3".into()]),
-                ("voice-b".into(), vec!["conn-2".into()]),
+                (
+                    ("voice-a-id".into(), "voice-a".into()),
+                    vec!["conn-1".into(), "conn-3".into()]
+                ),
+                (
+                    ("voice-b-id".into(), "voice-b".into()),
+                    vec!["conn-2".into()]
+                ),
             ])
         );
         assert_eq!(
-            runtime.participants_for_channel("guild", "voice-a")[0].user_id,
+            runtime.participants_for_channel("voice-a-id")[0].user_id,
             "other-user"
         );
-        assert!(
-            runtime
-                .participants_for_channel("guild", "voice-b")
-                .is_empty()
-        );
+        assert!(runtime.participants_for_channel("voice-b-id").is_empty());
         assert_eq!(
-            runtime.participants_for_channel("other-guild", "voice-a")[0].user_id,
+            runtime.participants_for_channel("other-voice-a-id")[0].user_id,
             "target"
         );
         assert!(
@@ -983,7 +1008,7 @@ mod tests {
     async fn answers_that_do_not_accept_audio_are_rejected() {
         let runtime = runtime_without_stun();
         runtime
-            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .start_signaling("conn-1", "user-1", "guild", "voice-room", "voice-room-id")
             .await
             .expect("voice signaling should start");
 

@@ -160,6 +160,8 @@ pub struct KickActionResponse {
 pub struct VoiceKickActionResponse {
     pub id: String,
     pub guild_slug: String,
+    #[serde(skip)]
+    pub(crate) channel_id: String,
     pub channel_slug: String,
     pub actor_user_id: String,
     pub target_user_id: String,
@@ -548,6 +550,7 @@ pub async fn create_voice_kick(
     Ok(VoiceKickActionResponse {
         id,
         guild_slug: guild.slug,
+        channel_id: channel.id,
         channel_slug,
         actor_user_id,
         target_user_id,
