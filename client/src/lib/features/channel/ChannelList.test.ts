@@ -451,6 +451,12 @@ describe('ChannelList', () => {
     await fireEvent.click(getByTestId('channel-link-general'))
     expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
 
+    // Opens a new tab, which must not affect the call in this one.
+    await fireEvent.click(getByTestId('channel-link-team-voice'), {
+      ctrlKey: true,
+    })
+    expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+
     await fireEvent.click(getByTestId('channel-link-team-voice'))
     expect(voiceState.activateVoiceChannel).toHaveBeenCalledTimes(1)
     expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
