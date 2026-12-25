@@ -60,6 +60,7 @@ const {
       authorUsername: string
       authorDisplayName: string
       authorAvatarColor: string | null
+      authorAvatarUrl: string | null
       authorRoleColor: string
       content: string
       isSystem: boolean
@@ -237,6 +238,7 @@ const {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff' as string | null,
+        avatarUrl: 'https://cdn.test/alice.png' as string | null,
       },
     },
   }
@@ -372,6 +374,7 @@ function seedChannelMessages(channelKey: string, count: number): void {
     authorUsername: 'alice',
     authorDisplayName: 'Alice',
     authorAvatarColor: '#3366ff',
+    authorAvatarUrl: null,
     authorRoleColor: '#3366ff',
     content: `message-${index}`,
     isSystem: false,
@@ -396,6 +399,7 @@ function seedDmMessages(dmSlug: string, count: number): void {
       authorUsername: 'alice',
       authorDisplayName: 'Alice',
       authorAvatarColor: '#3366ff',
+      authorAvatarUrl: null,
       authorRoleColor: '#3366ff',
       content: `dm-message-${index}`,
       isSystem: false,
@@ -517,6 +521,7 @@ describe('MessageArea', () => {
         userId: 'user-1',
         username: 'alice',
         displayName: 'Alice',
+        avatarUrl: 'https://cdn.test/alice.png',
         roleColor: '#3366ff',
       }),
     )

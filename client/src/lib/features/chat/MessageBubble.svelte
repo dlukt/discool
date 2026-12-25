@@ -225,6 +225,7 @@ function handleRowKeydown(event: KeyboardEvent): void {
       <Avatar
         name={message.authorDisplayName}
         color={message.authorAvatarColor ?? message.authorRoleColor}
+        src={message.authorAvatarUrl}
         size="md"
         class="absolute top-1 left-4"
         data-testid={`message-avatar-${message.id}`}

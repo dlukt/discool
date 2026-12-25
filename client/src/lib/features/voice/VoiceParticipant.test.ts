@@ -10,6 +10,7 @@ describe('VoiceParticipant', () => {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff',
+        avatarUrl: null,
         audioStreamId: 'stream-1',
         isMuted: true,
         isDeafened: true,
@@ -33,6 +34,31 @@ describe('VoiceParticipant', () => {
     expect(getByTestId('voice-participant-deafened-user-1')).toBeInTheDocument()
   })
 
+  it('shows the uploaded avatar instead of the initial', () => {
+    const { getByTestId } = render(VoiceParticipant, {
+      participant: {
+        userId: 'user-1',
+        username: 'alice',
+        displayName: 'Alice',
+        avatarColor: '#3366ff',
+        avatarUrl: 'https://cdn.test/alice.png',
+        audioStreamId: 'stream-1',
+        isMuted: false,
+        isDeafened: false,
+        isSpeaking: false,
+        volumePercent: 100,
+        volumeScalar: 1,
+      },
+    })
+
+    const avatar = getByTestId('voice-participant-avatar-user-1')
+    expect(avatar).not.toHaveTextContent('A')
+    expect(avatar.querySelector('img')).toHaveAttribute(
+      'src',
+      'https://cdn.test/alice.png',
+    )
+  })
+
   it('shows keyboard-accessible slider with aria labeling when row is expanded', async () => {
     const onVolumeChange = vi.fn()
     const onKickFromVoice = vi.fn()
@@ -42,6 +68,7 @@ describe('VoiceParticipant', () => {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff',
+        avatarUrl: null,
         audioStreamId: 'stream-1',
         isMuted: false,
         isDeafened: false,
@@ -86,6 +113,7 @@ describe('VoiceParticipant', () => {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff',
+        avatarUrl: null,
         audioStreamId: 'stream-1',
         isMuted: false,
         isDeafened: false,

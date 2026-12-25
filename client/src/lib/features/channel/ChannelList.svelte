@@ -1040,6 +1040,7 @@ function handleCategoryHeaderKeydown(
                 <Avatar
                   name={participantDisplayName(participant)}
                   color={participant.avatarColor}
+                  src={participant.avatarUrl}
                   size="xs"
                   class="ring-2 ring-sidebar"
                   data-testid={`channel-voice-avatar-${channel.slug}-${participant.userId}`}

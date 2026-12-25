@@ -1,5 +1,7 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import Avatar from '$lib/components/Avatar.svelte'
 import type {
   ReportQueueActionType,
   ReportQueueItem,
@@ -80,13 +82,11 @@ function isActionDisabled(action: QueueAction): boolean {
         @{entry.reporterUsername}
       </p>
     </div>
-    <span
-      class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-black"
-      style={`background-color: ${entry.reporterAvatarColor ?? '#99aab5'};`}
-      aria-hidden="true"
-    >
-      {entry.reporterDisplayName.slice(0, 1).toUpperCase()}
-    </span>
+    <Avatar
+      name={entry.reporterDisplayName}
+      color={entry.reporterAvatarColor}
+      src={entry.reporterAvatarUrl}
+    />
   </div>
 
   <div class="mb-2 flex flex-wrap items-center gap-2 text-xs">

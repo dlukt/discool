@@ -28,6 +28,7 @@ export type VoiceParticipantWire = {
   username?: string
   display_name?: string | null
   avatar_color?: string | null
+  avatar_url?: string | null
   audio_stream_id?: string | null
   is_muted?: boolean
   is_deafened?: boolean
@@ -51,6 +52,7 @@ export type VoiceParticipant = {
   username: string
   displayName: string | null
   avatarColor: string | null
+  avatarUrl: string | null
   audioStreamId: string | null
   isMuted: boolean
   isDeafened: boolean

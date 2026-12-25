@@ -20,6 +20,7 @@ const {
       username: string
       displayName: string | null
       avatarColor: string | null
+      avatarUrl?: string | null
       isMuted: boolean
       isDeafened: boolean
       isSpeaking: boolean
@@ -104,6 +105,7 @@ const {
         username: string
         displayName: string | null
         avatarColor: string | null
+        avatarUrl?: string | null
         isMuted: boolean
         isDeafened: boolean
         isSpeaking: boolean
@@ -474,6 +476,7 @@ describe('ChannelList', () => {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff',
+        avatarUrl: 'https://cdn.test/alice.png',
         isMuted: false,
         isDeafened: false,
         isSpeaking: false,
@@ -523,6 +526,14 @@ describe('ChannelList', () => {
       '+1',
     )
     expect(getAllByTestId(/^channel-voice-avatar-team-voice-/)).toHaveLength(3)
+    expect(
+      getByTestId('channel-voice-avatar-team-voice-user-a').querySelector(
+        'img',
+      ),
+    ).toHaveAttribute('src', 'https://cdn.test/alice.png')
+    expect(
+      getByTestId('channel-voice-avatar-team-voice-user-b'),
+    ).toHaveTextContent('B')
   })
 
   it('renders unread channel emphasis and unread dot', () => {

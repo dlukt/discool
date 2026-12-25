@@ -71,6 +71,7 @@ export type ChatMessage = {
   authorUsername: string
   authorDisplayName: string
   authorAvatarColor: string | null
+  authorAvatarUrl: string | null
   authorRoleColor: string
   content: string
   isSystem: boolean
@@ -92,6 +93,7 @@ export type ChatMessageWire = {
   author_username: string
   author_display_name: string
   author_avatar_color?: string | null
+  author_avatar_url?: string | null
   author_role_color?: string
   content: string
   is_system: boolean
@@ -234,6 +236,10 @@ export function toChatMessage(wire: ChatMessageWire): ChatMessage {
     authorAvatarColor:
       typeof wire.author_avatar_color === 'string'
         ? wire.author_avatar_color
+        : null,
+    authorAvatarUrl:
+      typeof wire.author_avatar_url === 'string'
+        ? wire.author_avatar_url
         : null,
     authorRoleColor: wire.author_role_color || DEFAULT_ROLE_COLOR,
     content: wire.content,

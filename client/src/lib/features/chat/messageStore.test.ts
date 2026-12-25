@@ -291,6 +291,7 @@ function makeMessageBase(id: string, createdAt: string) {
     authorUsername: 'alice',
     authorDisplayName: 'Alice',
     authorAvatarColor: '#3366ff',
+    authorAvatarUrl: null,
     authorRoleColor: '#3366ff',
     content: id,
     isSystem: false,
@@ -351,6 +352,7 @@ describe('messageState', () => {
         username: 'alice',
         displayName: 'Alice',
         avatarColor: '#3366ff',
+        avatarUrl: '/api/v1/users/user-1/avatar?v=1',
         roleColor: '#3366ff',
       },
     )
@@ -363,6 +365,9 @@ describe('messageState', () => {
     const firstTimeline = messageState.timeline('lobby', 'general')
     expect(firstTimeline).toHaveLength(1)
     expect(firstTimeline[0]?.optimistic).toBe(true)
+    expect(firstTimeline[0]?.authorAvatarUrl).toBe(
+      '/api/v1/users/user-1/avatar?v=1',
+    )
 
     const payload = firstSendCall?.[1] as {
       client_nonce: string
@@ -377,6 +382,7 @@ describe('messageState', () => {
         author_username: 'alice',
         author_display_name: 'Alice',
         author_avatar_color: '#3366ff',
+        author_avatar_url: '/api/v1/users/user-1/avatar?v=2',
         author_role_color: '#3366ff',
         content: 'Hello <b>team</b>',
         is_system: false,
@@ -402,6 +408,9 @@ describe('messageState', () => {
     expect(reconciled[0]?.id).toBe('message-1')
     expect(reconciled[0]?.optimistic).toBe(false)
     expect(reconciled[0]?.content).toBe('Hello <b>team</b>')
+    expect(reconciled[0]?.authorAvatarUrl).toBe(
+      '/api/v1/users/user-1/avatar?v=2',
+    )
     expect(reconciled[0]?.embeds).toEqual([
       {
         id: 'embed-1',
@@ -523,6 +532,7 @@ describe('messageState', () => {
       username: 'bob',
       displayName: 'Bob',
       avatarColor: '#22aa88',
+      avatarUrl: null,
       roleColor: '#22aa88',
     })
 
@@ -856,6 +866,7 @@ describe('messageState', () => {
       username: 'alice',
       displayName: 'Alice',
       avatarColor: '#3366ff',
+      avatarUrl: null,
       roleColor: '#3366ff',
     })
 

@@ -26,12 +26,14 @@ function makeEntry(
     reporterUsername: 'reporter',
     reporterDisplayName: 'Reporter',
     reporterAvatarColor: '#3366ff',
+    reporterAvatarUrl: 'https://cdn.test/reporter.png',
     targetType: overrides.targetType ?? ('message' as const),
     targetMessageId: 'message-1',
     targetUserId: null,
     targetUsername: 'target-user',
     targetDisplayName: 'Target User',
     targetAvatarColor: '#99aab5',
+    targetAvatarUrl: null,
     targetMessagePreview: 'message preview',
     reason: 'spam content',
     category: 'spam' as const,
@@ -85,6 +87,9 @@ describe('ReportQueuePanel', () => {
       expect(getByTestId('report-queue-item-report-1')).toBeInTheDocument()
     })
     expect(getByText('message preview')).toBeInTheDocument()
+    expect(
+      getByTestId('report-queue-item-report-1').querySelector('img'),
+    ).toHaveAttribute('src', 'https://cdn.test/reporter.png')
     expect(getByTestId('report-queue-item-report-1').className).toContain(
       'border-amber-400/40',
     )

@@ -33,6 +33,7 @@ type MessageCreatePayload = {
   author_username?: string
   author_display_name?: string
   author_avatar_color?: string | null
+  author_avatar_url?: string | null
   author_role_color?: string
   content?: string
   is_system?: boolean
@@ -81,6 +82,7 @@ export type ChatAuthorInput = {
   username: string
   displayName: string
   avatarColor: string | null
+  avatarUrl: string | null
   roleColor: string
 }
 
@@ -307,6 +309,10 @@ function parseMessageMutationEnvelope(
       typeof payload.author_avatar_color === 'string'
         ? payload.author_avatar_color
         : null,
+    author_avatar_url:
+      typeof payload.author_avatar_url === 'string'
+        ? payload.author_avatar_url
+        : null,
     author_role_color: payload.author_role_color?.trim() || DEFAULT_ROLE_COLOR,
     content: typeof payload.content === 'string' ? payload.content : '',
     is_system: payload.is_system === true,
@@ -381,6 +387,10 @@ function parseDmMessageCreateEnvelope(
     author_avatar_color:
       typeof payload.author_avatar_color === 'string'
         ? payload.author_avatar_color
+        : null,
+    author_avatar_url:
+      typeof payload.author_avatar_url === 'string'
+        ? payload.author_avatar_url
         : null,
     author_role_color: payload.author_role_color?.trim() || DEFAULT_ROLE_COLOR,
     content: typeof payload.content === 'string' ? payload.content : '',
@@ -1203,6 +1213,7 @@ export const messageState = $state({
       authorUsername: author.username,
       authorDisplayName: author.displayName || author.username,
       authorAvatarColor: author.avatarColor,
+      authorAvatarUrl: author.avatarUrl,
       authorRoleColor: author.roleColor || DEFAULT_ROLE_COLOR,
       content: normalizedContent,
       isSystem: false,
@@ -1275,6 +1286,7 @@ export const messageState = $state({
       authorUsername: author.username,
       authorDisplayName: author.displayName || author.username,
       authorAvatarColor: author.avatarColor,
+      authorAvatarUrl: author.avatarUrl,
       authorRoleColor: author.roleColor || DEFAULT_ROLE_COLOR,
       content: normalizedContent,
       isSystem: false,

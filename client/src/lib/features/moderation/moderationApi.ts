@@ -89,12 +89,14 @@ export type ReportQueueItem = {
   reporterUsername: string
   reporterDisplayName: string
   reporterAvatarColor: string | null
+  reporterAvatarUrl: string | null
   targetType: 'message' | 'user'
   targetMessageId: string | null
   targetUserId: string | null
   targetUsername: string | null
   targetDisplayName: string | null
   targetAvatarColor: string | null
+  targetAvatarUrl: string | null
   targetMessagePreview: string | null
   reason: string
   category: ReportCategory | null
@@ -208,10 +210,12 @@ export type ModerationLogEntry = {
   actorUsername: string
   actorDisplayName: string
   actorAvatarColor: string | null
+  actorAvatarUrl: string | null
   targetUserId: string
   targetUsername: string
   targetDisplayName: string
   targetAvatarColor: string | null
+  targetAvatarUrl: string | null
 }
 
 export type ModerationLogPage = {
@@ -354,12 +358,14 @@ type ReportQueueItemWire = {
   reporter_username: string
   reporter_display_name: string
   reporter_avatar_color?: string
+  reporter_avatar_url?: string
   target_type: 'message' | 'user'
   target_message_id?: string
   target_user_id?: string
   target_username?: string
   target_display_name?: string
   target_avatar_color?: string
+  target_avatar_url?: string
   target_message_preview?: string
   reason: string
   category?: ReportCategory
@@ -393,10 +399,12 @@ type ModerationLogEntryWire = {
   actor_username: string
   actor_display_name: string
   actor_avatar_color?: string
+  actor_avatar_url?: string
   target_user_id: string
   target_username: string
   target_display_name: string
   target_avatar_color?: string
+  target_avatar_url?: string
 }
 
 type UserMessageHistoryEntryWire = {
@@ -630,12 +638,14 @@ function toReportQueueItem(wire: ReportQueueItemWire): ReportQueueItem {
     reporterUsername: wire.reporter_username,
     reporterDisplayName: wire.reporter_display_name,
     reporterAvatarColor: wire.reporter_avatar_color ?? null,
+    reporterAvatarUrl: wire.reporter_avatar_url ?? null,
     targetType: wire.target_type,
     targetMessageId: wire.target_message_id ?? null,
     targetUserId: wire.target_user_id ?? null,
     targetUsername: wire.target_username ?? null,
     targetDisplayName: wire.target_display_name ?? null,
     targetAvatarColor: wire.target_avatar_color ?? null,
+    targetAvatarUrl: wire.target_avatar_url ?? null,
     targetMessagePreview: wire.target_message_preview ?? null,
     reason: wire.reason,
     category: wire.category ?? null,
@@ -662,10 +672,12 @@ function toModerationLogEntry(
     actorUsername: wire.actor_username,
     actorDisplayName: wire.actor_display_name,
     actorAvatarColor: wire.actor_avatar_color ?? null,
+    actorAvatarUrl: wire.actor_avatar_url ?? null,
     targetUserId: wire.target_user_id,
     targetUsername: wire.target_username,
     targetDisplayName: wire.target_display_name,
     targetAvatarColor: wire.target_avatar_color ?? null,
+    targetAvatarUrl: wire.target_avatar_url ?? null,
   }
 }
 
