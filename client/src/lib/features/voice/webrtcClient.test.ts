@@ -180,6 +180,70 @@ describe('VoiceWebRtcClient', () => {
     expect(audioTrack.stop).toHaveBeenCalledTimes(1)
   })
 
+  it('releases the microphone when closed before getting it', async () => {
+    const sendSignal = vi.fn(() => true)
+    const audioTrack = { stop: vi.fn() } as unknown as MediaStreamTrack
+    let grantMicrophone = (_stream: MediaStream): void => {}
+    setMediaDevices(
+      () =>
+        new Promise((resolve) => {
+          grantMicrophone = resolve
+        }),
+    )
+
+    const client = new VoiceWebRtcClient(sendSignal)
+    const applied = client.applyOffer(
+      { guildSlug: 'lobby', channelSlug: 'voice-room' },
+      'v=0\r\n',
+      vi.fn(),
+    )
+    client.close()
+    grantMicrophone({
+      getAudioTracks: () => [audioTrack],
+      getTracks: () => [audioTrack],
+    } as unknown as MediaStream)
+    await applied
+
+    expect(audioTrack.stop).toHaveBeenCalledTimes(1)
+    expect(MockPeerConnection.instances).toHaveLength(0)
+    expect(sendSignal).not.toHaveBeenCalled()
+  })
+
+  it('drops the answer and its errors when closed while negotiating', async () => {
+    const sendSignal = vi.fn(() => true)
+    const audioTrack = { stop: vi.fn() } as unknown as MediaStreamTrack
+    setMediaDevices(
+      async () =>
+        ({
+          getAudioTracks: () => [audioTrack],
+          getTracks: () => [audioTrack],
+        }) as unknown as MediaStream,
+    )
+    vi.stubGlobal('AudioContext', undefined)
+    const client = new VoiceWebRtcClient(sendSignal)
+    const applyOffer = () =>
+      client.applyOffer(
+        { guildSlug: 'lobby', channelSlug: 'voice-room' },
+        'v=0\r\n',
+        vi.fn(),
+      )
+
+    for (const fails of [false, true]) {
+      vi.stubGlobal(
+        'RTCPeerConnection',
+        class extends MockPeerConnection {
+          createAnswer = vi.fn(async () => {
+            client.close()
+            if (fails) throw new Error('The peer connection is closed.')
+            return { type: 'answer' as const, sdp: 'v=0\r\n' }
+          })
+        },
+      )
+      await expect(applyOffer()).resolves.toBeUndefined()
+    }
+    expect(sendSignal).not.toHaveBeenCalled()
+  })
+
   it('applies candidates trickled before and after the offer is applied', async () => {
     const audioTrack = { stop: vi.fn(), enabled: true }
     const mediaStream = {
