@@ -918,6 +918,12 @@ $effect(() => {
 })
 
 $effect(() => {
+  void activeGuild
+  guildSettingsOpen = false
+  inviteModalOpen = false
+})
+
+$effect(() => {
   if (viewport !== 'mobile') mobilePanel = 'messages'
 })
 
@@ -1068,12 +1074,16 @@ $effect(() => {
 
 {#snippet sidebar()}
   {#if shellMode === 'channel'}
-    <ChannelList
-      activeGuild={activeGuild}
-      activeChannel={activeChannel}
-      onInvitePeople={openInviteModal}
-      onOpenGuildSettings={openGuildSettings}
-    />
+    <!-- Keyed, like the member list: their dialogs act on the active guild, so
+         one left open must not end up pointing at a different guild. -->
+    {#key activeGuild}
+      <ChannelList
+        activeGuild={activeGuild}
+        activeChannel={activeChannel}
+        onInvitePeople={openInviteModal}
+        onOpenGuildSettings={openGuildSettings}
+      />
+    {/key}
   {:else if shellMode === 'settings' || shellMode === 'admin'}
     <SettingsNav
       active={shellMode}
@@ -1083,6 +1093,12 @@ $effect(() => {
   {:else}
     <DMList activeDm={activeDm} onFindConversation={openQuickSwitcher} />
   {/if}
+{/snippet}
+
+{#snippet memberList()}
+  {#key activeGuild}
+    <MemberList activeGuild={activeGuild} />
+  {/key}
 {/snippet}
 
 {#snippet userPanel()}
@@ -1175,7 +1191,7 @@ $effect(() => {
 
       <div class="min-h-0 flex-1 overflow-hidden">
         {#if mobilePanel === 'members' && showsMembers}
-          <MemberList activeGuild={activeGuild} />
+          {@render memberList()}
         {:else}
           {@render messageArea(false)}
         {/if}
@@ -1370,14 +1386,14 @@ $effect(() => {
 
           {#if membersVisible && viewport === 'desktop'}
             <aside class="w-[240px] shrink-0 border-l">
-              <MemberList activeGuild={activeGuild} />
+              {@render memberList()}
             </aside>
           {:else if membersVisible}
             <aside
               class="absolute top-12 right-0 bottom-0 z-10 w-[240px] border-l bg-background shadow-2xl"
               data-testid="tablet-member-list"
             >
-              <MemberList activeGuild={activeGuild} />
+              {@render memberList()}
             </aside>
           {/if}
         </div>

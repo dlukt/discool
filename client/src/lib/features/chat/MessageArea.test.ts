@@ -956,6 +956,38 @@ describe('MessageArea', () => {
     })
   })
 
+  it('keeps unsent text with the conversation it was written for', async () => {
+    seedChannelMessages('lobby:general', 1)
+    seedChannelMessages('lobby:random', 1)
+    messageState.version += 1
+    const props = (activeChannel: string) => ({
+      mode: 'channel' as const,
+      activeGuild: 'lobby',
+      activeChannel,
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    })
+    const view = render(MessageArea, props('general'))
+    const composer = view.getByTestId(
+      'message-composer-input',
+    ) as HTMLTextAreaElement
+    await fireEvent.input(composer, { target: { value: 'for general only' } })
+
+    await view.rerender(props('random'))
+    expect(composer.value).toBe('')
+    await fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(messageState.sendMessage).not.toHaveBeenCalled()
+
+    // Text of a message being edited must not turn into a draft.
+    await fireEvent.keyDown(composer, { key: 'ArrowUp' })
+    expect(composer.value).toBe('message-0')
+    await view.rerender(props('general'))
+    expect(composer.value).toBe('for general only')
+    await view.rerender(props('random'))
+    expect(composer.value).toBe('')
+  })
+
   it('supports composer edit mode with Up/Enter/Escape', async () => {
     seedChannelMessages('lobby:general', 3)
     messageState.version += 1

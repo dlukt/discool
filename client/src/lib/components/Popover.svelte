@@ -43,14 +43,22 @@ function menuItems(): HTMLElement[] {
   ]
 }
 
-// Keep the popover on screen, then hand it focus until it closes.
+// Keep the popover on screen, also when a section inside it expands.
 const place: Attachment<HTMLElement> = (node) => {
-  const { width, height } = node.getBoundingClientRect()
-  const left = align === 'end' ? x - width : x
-  const maxLeft = window.innerWidth - width - VIEWPORT_MARGIN_PX
-  const maxTop = window.innerHeight - height - VIEWPORT_MARGIN_PX
-  node.style.left = `${Math.max(VIEWPORT_MARGIN_PX, Math.min(left, maxLeft))}px`
-  node.style.top = `${Math.max(VIEWPORT_MARGIN_PX, Math.min(y, maxTop))}px`
+  const position = () => {
+    // Layout size: the opening animation must not affect the measurement.
+    const { offsetWidth: width, offsetHeight: height } = node
+    const left = align === 'end' ? x - width : x
+    const maxLeft = window.innerWidth - width - VIEWPORT_MARGIN_PX
+    const maxTop = window.innerHeight - height - VIEWPORT_MARGIN_PX
+    node.style.left = `${Math.max(VIEWPORT_MARGIN_PX, Math.min(left, maxLeft))}px`
+    node.style.top = `${Math.max(VIEWPORT_MARGIN_PX, Math.min(y, maxTop))}px`
+  }
+  position()
+  if (typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(position)
+  observer.observe(node)
+  return () => observer.disconnect()
 }
 
 const holdFocus: Attachment<HTMLElement> = (node) => {

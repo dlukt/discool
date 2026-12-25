@@ -202,6 +202,31 @@ let channelKey = $derived(
 )
 let activeDmSlug = $derived(mode === 'dm' ? activeDm?.trim() || null : null)
 
+// This component stays mounted while the conversation changes, so unsent text
+// has to be put away with the conversation it was written for. Otherwise Enter
+// would send it to whoever is on screen next.
+const drafts = new Map<string, string>()
+let composerKey: string | null = null
+
+$effect.pre(() => {
+  const nextKey = channelKey
+  untrack(() => {
+    if (nextKey === composerKey) return
+    if (composerKey) {
+      // Text being edited belongs to an existing message; it is not a draft.
+      if (composerValue && !composerEdit) drafts.set(composerKey, composerValue)
+      else drafts.delete(composerKey)
+    }
+    composerKey = nextKey
+    composerEdit = null
+    composerValue = nextKey ? (drafts.get(nextKey) ?? '') : ''
+    composerSelection = { start: 0, end: 0 }
+    clearOperationStatusTimer()
+    operationStatusText = null
+    operationStatusTone = 'default'
+  })
+})
+
 $effect(() => {
   if (showVoiceBar) return
   participantsOpen = false
@@ -768,6 +793,8 @@ async function sendComposerMessage() {
     setOperationStatus(muteStatusMessage, 'error')
     return
   }
+  // Enter on an empty composer is not a failed message.
+  if (!composerValue.trim() && !selectedAttachment) return
 
   if (composerEdit && isChannelMode) {
     setOperationStatus('Saving...')
@@ -799,6 +826,7 @@ async function sendComposerMessage() {
       return
     }
     setOperationStatus('Uploading attachment...')
+    const uploadKey = channelKey
     attachmentUploadInFlight = true
     attachmentUploadProgress = 0
     try {
@@ -806,9 +834,13 @@ async function sendComposerMessage() {
         file: selectedAttachment,
         content: composerValue,
         onProgress: (percentage) => {
+          if (channelKey !== uploadKey) return
           attachmentUploadProgress = Math.max(0, Math.min(100, percentage))
         },
       })
+      if (uploadKey) drafts.delete(uploadKey)
+      // The user may have moved on; leave the other conversation's composer be.
+      if (channelKey !== uploadKey) return
       composerValue = ''
       composerSelection = { start: 0, end: 0 }
       clearSelectedAttachment()
@@ -819,12 +851,16 @@ async function sendComposerMessage() {
         OPERATION_STATUS_AUTO_CLEAR_MS,
       )
     } catch (error) {
-      attachmentError = messageFromError(error, 'Failed to upload attachment')
-      setOperationStatus(attachmentError, 'error')
-      toastState.show({ variant: 'error', message: attachmentError })
+      const message = messageFromError(error, 'Failed to upload attachment')
+      toastState.show({ variant: 'error', message })
+      if (channelKey !== uploadKey) return
+      attachmentError = message
+      setOperationStatus(message, 'error')
     } finally {
-      attachmentUploadInFlight = false
-      attachmentUploadProgress = null
+      if (channelKey === uploadKey) {
+        attachmentUploadInFlight = false
+        attachmentUploadProgress = null
+      }
     }
     return
   }

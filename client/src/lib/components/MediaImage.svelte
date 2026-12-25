@@ -3,7 +3,7 @@
 import type { Snippet } from 'svelte'
 import type { HTMLImgAttributes } from 'svelte/elements'
 import {
-  loadMedia,
+  acquireMedia,
   mediaVersion,
   needsAuthenticatedFetch,
 } from '$lib/media.svelte'
@@ -28,7 +28,8 @@ $effect(() => {
   if (!needsAuthenticatedFetch(src)) return
 
   let current = true
-  loadMedia(src).then(
+  const media = acquireMedia(src)
+  media.url.then(
     (url) => {
       if (current) objectUrl = url
     },
@@ -38,6 +39,7 @@ $effect(() => {
   )
   return () => {
     current = false
+    media.release()
   }
 })
 </script>
