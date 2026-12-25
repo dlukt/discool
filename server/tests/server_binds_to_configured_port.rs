@@ -299,6 +299,16 @@ async fn websocket_read_json_with_op(
     op: &str,
     total_timeout_ms: u64,
 ) -> Option<serde_json::Value> {
+    websocket_read_json_with_any_op(stream, &[op], total_timeout_ms).await
+}
+
+/// Returns the next event with one of `ops`. Needed for events whose relative order is not fixed,
+/// since events with any other op are dropped.
+async fn websocket_read_json_with_any_op(
+    stream: &mut TcpStream,
+    ops: &[&str],
+    total_timeout_ms: u64,
+) -> Option<serde_json::Value> {
     let deadline = Instant::now() + Duration::from_millis(total_timeout_ms);
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -310,7 +320,7 @@ async fn websocket_read_json_with_op(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&message) else {
                 continue;
             };
-            if value["op"] == op {
+            if ops.iter().any(|op| value["op"] == *op) {
                 return Some(value);
             }
         }
@@ -563,6 +573,10 @@ async fn wait_for_http_status(child: &mut Child, addr: &str, path: &str, expecte
     }
 }
 
+/// Nothing answers here (the discard port), so tests neither depend on a public STUN server nor
+/// pass only because one replied: voice has to work without it.
+const SILENT_STUN_URL: &str = "stun:127.0.0.1:9";
+
 fn write_server_config(path: &Path, host: &str, port: u16, metrics_enabled: Option<bool>) {
     write_server_config_with_db_url(path, host, port, metrics_enabled, "sqlite::memory:");
 }
@@ -636,7 +650,7 @@ fn write_server_config_with_db_url(
     db_url: &str,
 ) {
     let mut cfg = format!(
-        "[server]\nhost = \"{host}\"\nport = {port}\n\n[log]\nlevel = \"warn\"\nformat = \"json\"\n\n[database]\nurl = \"{db_url}\"\nmax_connections = 1\n"
+        "[server]\nhost = \"{host}\"\nport = {port}\n\n[log]\nlevel = \"warn\"\nformat = \"json\"\n\n[database]\nurl = \"{db_url}\"\nmax_connections = 1\n\n[voice]\nstun_urls = [\"{SILENT_STUN_URL}\"]\n"
     );
 
     if let Some(enabled) = metrics_enabled {
@@ -5256,9 +5270,25 @@ async fn websocket_voice_join_emits_offer_and_candidate_and_rejects_invalid_answ
         "voice offer sdp should not be empty"
     );
 
-    let candidate = websocket_read_json_with_op(&mut stream, "voice_ice_candidate", 1_500)
+    // Candidates trickle in on their own, before or after the snapshot.
+    let mut candidate = None;
+    let mut snapshot = None;
+    while candidate.is_none() || snapshot.is_none() {
+        let event = websocket_read_json_with_any_op(
+            &mut stream,
+            &["voice_ice_candidate", "voice_state_update"],
+            1_500,
+        )
         .await
-        .expect("voice join should emit initial ICE candidate");
+        .expect("voice join should emit an ICE candidate and a participant snapshot");
+        if event["op"] == "voice_ice_candidate" {
+            candidate = Some(event);
+        } else {
+            snapshot = Some(event);
+        }
+    }
+
+    let candidate = candidate.unwrap();
     assert!(
         candidate["d"]["candidate"]
             .as_str()
@@ -5267,9 +5297,7 @@ async fn websocket_voice_join_emits_offer_and_candidate_and_rejects_invalid_answ
         "voice candidate should not be empty"
     );
 
-    let snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
-        .await
-        .expect("voice join should emit initial participant snapshot");
+    let snapshot = snapshot.unwrap();
     assert_eq!(snapshot["d"]["guild_slug"], json!(guild_slug.as_str()));
     assert_eq!(snapshot["d"]["channel_slug"], json!(voice_slug.as_str()));
     assert_eq!(snapshot["d"]["participant_count"], json!(1));
@@ -5425,7 +5453,6 @@ async fn websocket_voice_switch_rebroadcasts_leave_and_join_snapshots() {
     .await;
     let _ = websocket_read_json_with_op(&mut stream, "voice_connection_state", 1_500).await;
     let _ = websocket_read_json_with_op(&mut stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut stream, "voice_ice_candidate", 1_500).await;
     let first_snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
         .await
         .expect("first voice join should emit participant snapshot");
@@ -5460,37 +5487,42 @@ async fn websocket_voice_switch_rebroadcasts_leave_and_join_snapshots() {
         .await
         .expect("voice switch should emit target offer");
     assert_eq!(switched_offer["d"]["sdp_type"], json!("offer"));
-    let switched_candidate = websocket_read_json_with_op(&mut stream, "voice_ice_candidate", 1_500)
-        .await
-        .expect("voice switch should emit target ICE candidate");
-    assert!(
-        switched_candidate["d"]["candidate"]
-            .as_str()
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false),
-        "switch voice candidate should not be empty"
-    );
 
+    // Candidates trickle in on their own, before, between or after the snapshots.
+    let mut switched_candidate = None;
     let mut voice_a_count: Option<u64> = None;
     let mut voice_b_count: Option<u64> = None;
-    for _ in 0..4 {
-        let snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
-            .await
-            .expect("voice switch should emit rebroadcast snapshots");
-        let channel_slug = snapshot["d"]["channel_slug"].as_str().unwrap_or_default();
-        let participant_count = snapshot["d"]["participant_count"]
-            .as_u64()
-            .unwrap_or_default();
+    while switched_candidate.is_none() || voice_a_count.is_none() || voice_b_count.is_none() {
+        let event = websocket_read_json_with_any_op(
+            &mut stream,
+            &["voice_ice_candidate", "voice_state_update"],
+            1_500,
+        )
+        .await
+        .expect("voice switch should emit a target ICE candidate and rebroadcast snapshots");
+        let channel_slug = event["d"]["channel_slug"].as_str().unwrap_or_default();
+        if event["op"] == "voice_ice_candidate" {
+            // The channel left behind may still have had a candidate on its way.
+            if channel_slug == voice_b_slug {
+                switched_candidate = Some(event);
+            }
+            continue;
+        }
+        let participant_count = event["d"]["participant_count"].as_u64().unwrap_or_default();
         if channel_slug == voice_a_slug {
             voice_a_count = Some(participant_count);
         }
         if channel_slug == voice_b_slug {
             voice_b_count = Some(participant_count);
         }
-        if voice_a_count.is_some() && voice_b_count.is_some() {
-            break;
-        }
     }
+    assert!(
+        switched_candidate.unwrap()["d"]["candidate"]
+            .as_str()
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false),
+        "switch voice candidate should not be empty"
+    );
     assert_eq!(
         voice_a_count,
         Some(0),
@@ -5570,7 +5602,6 @@ async fn websocket_voice_rejoin_rebroadcasts_leave_and_join_snapshots() {
     .await;
     let _ = websocket_read_json_with_op(&mut stream, "voice_connection_state", 1_500).await;
     let _ = websocket_read_json_with_op(&mut stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut stream, "voice_ice_candidate", 1_500).await;
     let joined_snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
         .await
         .expect("voice join should emit participant snapshot");
@@ -5630,7 +5661,6 @@ async fn websocket_voice_rejoin_rebroadcasts_leave_and_join_snapshots() {
     );
 
     let _ = websocket_read_json_with_op(&mut stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut stream, "voice_ice_candidate", 1_500).await;
     let rejoin_snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
         .await
         .expect("voice rejoin should rebroadcast participant snapshot");
@@ -5761,7 +5791,6 @@ async fn moderation_voice_kick_disconnects_target_and_allows_rejoin() {
     .await;
     let _ = websocket_read_json_with_op(&mut owner_stream, "voice_connection_state", 1_500).await;
     let _ = websocket_read_json_with_op(&mut owner_stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut owner_stream, "voice_ice_candidate", 1_500).await;
     let owner_join_snapshot =
         websocket_read_json_with_op(&mut owner_stream, "voice_state_update", 1_500)
             .await
@@ -5782,7 +5811,6 @@ async fn moderation_voice_kick_disconnects_target_and_allows_rejoin() {
     .await;
     let _ = websocket_read_json_with_op(&mut target_stream, "voice_connection_state", 1_500).await;
     let _ = websocket_read_json_with_op(&mut target_stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut target_stream, "voice_ice_candidate", 1_500).await;
     let target_join_snapshot =
         websocket_read_json_with_op(&mut target_stream, "voice_state_update", 1_500)
             .await
@@ -5865,7 +5893,6 @@ async fn moderation_voice_kick_disconnects_target_and_allows_rejoin() {
             .expect("kicked user should be able to rejoin voice");
     assert_eq!(reconnecting["d"]["state"], json!("connecting"));
     let _ = websocket_read_json_with_op(&mut target_stream, "voice_offer", 1_500).await;
-    let _ = websocket_read_json_with_op(&mut target_stream, "voice_ice_candidate", 1_500).await;
     let rejoin_snapshot =
         websocket_read_json_with_op(&mut target_stream, "voice_state_update", 1_500)
             .await

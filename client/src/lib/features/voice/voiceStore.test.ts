@@ -58,6 +58,7 @@ import {
   VOICE_RETRY_MESSAGE,
   voiceState,
 } from './voiceStore.svelte'
+import { VoiceWebRtcClient } from './webrtcClient'
 
 function emitEnvelope(envelope: unknown): void {
   for (const listener of envelopeListeners) {
@@ -345,6 +346,30 @@ describe('voiceState', () => {
       variant: 'error',
       message: VOICE_FAILED_MESSAGE,
     })
+  })
+
+  it('applies the offer SDP with its final line break intact', () => {
+    const applyOffer = vi
+      .spyOn(VoiceWebRtcClient.prototype, 'applyOffer')
+      .mockResolvedValue(undefined)
+    voiceState.activateVoiceChannel('lobby', 'voice-room')
+
+    emitEnvelope({
+      op: 'voice_offer',
+      d: {
+        guild_slug: 'lobby',
+        channel_slug: 'voice-room',
+        sdp: 'v=0\r\na=recvonly\r\n',
+        sdp_type: 'offer',
+      },
+    })
+
+    expect(applyOffer).toHaveBeenCalledWith(
+      { guildSlug: 'lobby', channelSlug: 'voice-room' },
+      'v=0\r\na=recvonly\r\n',
+      expect.any(Function),
+    )
+    applyOffer.mockRestore()
   })
 
   it('does not mark voice as connected from server state alone', () => {

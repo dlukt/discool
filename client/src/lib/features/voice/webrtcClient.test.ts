@@ -180,6 +180,53 @@ describe('VoiceWebRtcClient', () => {
     expect(audioTrack.stop).toHaveBeenCalledTimes(1)
   })
 
+  it('applies candidates trickled before and after the offer is applied', async () => {
+    const audioTrack = { stop: vi.fn(), enabled: true }
+    const mediaStream = {
+      getAudioTracks: () => [audioTrack],
+      getTracks: () => [audioTrack],
+    } as unknown as MediaStream
+    let grantMicrophone: (stream: MediaStream) => void = () => {}
+    setMediaDevices(
+      () =>
+        new Promise((resolve) => {
+          grantMicrophone = resolve
+        }),
+    )
+    vi.stubGlobal('AudioContext', undefined)
+    const hostCandidate = {
+      candidate: 'candidate:1 1 udp 2130706431 192.0.2.1 40000 typ host',
+      sdpMid: null,
+      sdpMLineIndex: 0,
+    }
+    const serverReflexiveCandidate = {
+      candidate:
+        'candidate:2 1 udp 1694498815 203.0.113.7 40000 typ srflx raddr 192.0.2.1 rport 40000',
+      sdpMid: null,
+      sdpMLineIndex: 0,
+    }
+
+    const client = new VoiceWebRtcClient(vi.fn(() => true))
+    const offerApplied = client.applyOffer(
+      { guildSlug: 'lobby', channelSlug: 'voice-room' },
+      'v=0\r\n',
+      vi.fn(),
+    )
+    await client.addRemoteCandidate(hostCandidate)
+    grantMicrophone(mediaStream)
+    await offerApplied
+
+    const connection = latestConnection()
+    expect(connection.addIceCandidate.mock.calls).toEqual([[hostCandidate]])
+
+    await client.addRemoteCandidate(serverReflexiveCandidate)
+    expect(connection.addIceCandidate).toHaveBeenLastCalledWith(
+      serverReflexiveCandidate,
+    )
+
+    client.close()
+  })
+
   it('applies 0..100 participant volume via media element volume', async () => {
     const sendSignal = vi.fn(() => true)
     const audioTrack = {
