@@ -15,6 +15,7 @@ use crate::{
         self, CreateChannelInput, ReorderChannelsInput, UpdateChannelInput,
         UpsertChannelPermissionOverrideInput,
     },
+    ws::gateway,
 };
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +200,13 @@ pub async fn upsert_channel_permission_override(
         },
     )
     .await?;
+    gateway::revalidate_voice_permissions(
+        &state.pool,
+        state.voice_runtime.as_ref(),
+        &saved.guild_id,
+        Some(&saved.channel_id),
+    )
+    .await;
     Ok((StatusCode::OK, Json(json!({ "data": saved }))).into_response())
 }
 
@@ -215,5 +223,14 @@ pub async fn delete_channel_permission_override(
         &role_id,
     )
     .await?;
+    if deleted.removed {
+        gateway::revalidate_voice_permissions(
+            &state.pool,
+            state.voice_runtime.as_ref(),
+            &deleted.guild_id,
+            Some(&deleted.channel_id),
+        )
+        .await;
+    }
     Ok((StatusCode::OK, Json(json!({ "data": deleted }))).into_response())
 }

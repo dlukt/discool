@@ -44,6 +44,8 @@ pub struct ReorderRolesInput {
 #[derive(Debug, Clone, Serialize)]
 pub struct RoleResponse {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub name: String,
     pub color: String,
     pub position: i64,
@@ -57,6 +59,8 @@ pub struct RoleResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeleteRoleResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub deleted_id: String,
     pub removed_assignment_count: i64,
 }
@@ -68,6 +72,8 @@ pub struct UpdateMemberRolesInput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GuildMemberResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub user_id: String,
     pub username: String,
     pub display_name: String,
@@ -250,6 +256,7 @@ pub async fn delete_role(
     permissions::invalidate_guild_permission_cache(&guild.id);
 
     Ok(DeleteRoleResponse {
+        guild_id: guild.id,
         deleted_id: existing.id,
         removed_assignment_count,
     })
@@ -736,6 +743,7 @@ fn build_guild_member_response(
     let user_id = member.user_id;
     let is_owner = user_id == guild.owner_id;
     GuildMemberResponse {
+        guild_id: guild.id.clone(),
         user_id: user_id.clone(),
         username: member.username.clone(),
         display_name: normalize_member_display_name(
@@ -817,6 +825,7 @@ fn normalize_role_color(value: &str) -> Result<String, AppError> {
 fn owner_role_response(guild: &Guild) -> RoleResponse {
     RoleResponse {
         id: format!("owner:{}", guild.owner_id),
+        guild_id: guild.id.clone(),
         name: OWNER_ROLE_NAME.to_string(),
         color: OWNER_ROLE_COLOR.to_string(),
         position: -1,
@@ -833,6 +842,7 @@ fn to_role_response(role: Role) -> RoleResponse {
     let is_default = role.is_default != 0;
     RoleResponse {
         id: role.id,
+        guild_id: role.guild_id,
         name: role.name,
         color: role.color,
         position: role.position,

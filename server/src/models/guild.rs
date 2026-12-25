@@ -135,6 +135,30 @@ pub async fn find_guild_by_slug(pool: &DbPool, slug: &str) -> Result<Option<Guil
     Ok(guild)
 }
 
+pub async fn find_guild_by_id(pool: &DbPool, guild_id: &str) -> Result<Option<Guild>, AppError> {
+    let guild = match pool {
+        DbPool::Postgres(pool) => {
+            sqlx::query_as(
+                "SELECT id, slug, name, description, owner_id, default_channel_slug, icon_storage_key, icon_mime_type, icon_size_bytes, icon_updated_at, created_at, updated_at FROM guilds WHERE id = $1",
+            )
+            .bind(guild_id)
+            .fetch_optional(pool)
+            .await
+        }
+        DbPool::Sqlite(pool) => {
+            sqlx::query_as(
+                "SELECT id, slug, name, description, owner_id, default_channel_slug, icon_storage_key, icon_mime_type, icon_size_bytes, icon_updated_at, created_at, updated_at FROM guilds WHERE id = ?1",
+            )
+            .bind(guild_id)
+            .fetch_optional(pool)
+            .await
+        }
+    }
+    .map_err(|err| AppError::Internal(err.to_string()))?;
+
+    Ok(guild)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_guild(
     pool: &DbPool,

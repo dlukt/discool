@@ -82,6 +82,10 @@ pub struct ChannelPermissionOverrideRoleResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelPermissionOverrideResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
+    #[serde(skip)]
+    pub(crate) channel_id: String,
     pub role_id: String,
     pub allow_bitflag: i64,
     pub deny_bitflag: i64,
@@ -95,6 +99,10 @@ pub struct ChannelPermissionOverridesResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeleteChannelPermissionOverrideResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
+    #[serde(skip)]
+    pub(crate) channel_id: String,
     pub role_id: String,
     pub removed: bool,
 }
@@ -482,7 +490,7 @@ pub async fn list_channel_permission_overrides(
             .collect(),
         overrides: overrides
             .into_iter()
-            .map(to_channel_permission_override_response)
+            .map(|item| to_channel_permission_override_response(&guild.id, item))
             .collect(),
     })
 }
@@ -518,6 +526,8 @@ pub async fn upsert_channel_permission_override(
     permissions::invalidate_guild_permission_cache(&guild.id);
 
     Ok(ChannelPermissionOverrideResponse {
+        guild_id: guild.id,
+        channel_id: channel.id,
         role_id: role_record.id,
         allow_bitflag,
         deny_bitflag,
@@ -548,6 +558,8 @@ pub async fn delete_channel_permission_override(
     }
 
     Ok(DeleteChannelPermissionOverrideResponse {
+        guild_id: guild.id,
+        channel_id: channel.id,
         role_id: role_record.id,
         removed,
     })
@@ -579,9 +591,12 @@ fn to_channel_override_role_response(role: Role) -> ChannelPermissionOverrideRol
 }
 
 fn to_channel_permission_override_response(
+    guild_id: &str,
     item: channel_permission_override::ChannelPermissionOverride,
 ) -> ChannelPermissionOverrideResponse {
     ChannelPermissionOverrideResponse {
+        guild_id: guild_id.to_string(),
+        channel_id: item.channel_id,
         role_id: item.role_id,
         allow_bitflag: item.allow_bitflag,
         deny_bitflag: item.deny_bitflag,

@@ -102,6 +102,32 @@ pub async fn count_channels_by_guild_id(pool: &DbPool, guild_id: &str) -> Result
     Ok(count)
 }
 
+pub async fn find_channel_slug_by_id(
+    pool: &DbPool,
+    guild_id: &str,
+    channel_id: &str,
+) -> Result<Option<String>, AppError> {
+    let slug = match pool {
+        DbPool::Postgres(pool) => {
+            sqlx::query_scalar("SELECT slug FROM channels WHERE guild_id = $1 AND id = $2")
+                .bind(guild_id)
+                .bind(channel_id)
+                .fetch_optional(pool)
+                .await
+        }
+        DbPool::Sqlite(pool) => {
+            sqlx::query_scalar("SELECT slug FROM channels WHERE guild_id = ?1 AND id = ?2")
+                .bind(guild_id)
+                .bind(channel_id)
+                .fetch_optional(pool)
+                .await
+        }
+    }
+    .map_err(|err| AppError::Internal(err.to_string()))?;
+
+    Ok(slug)
+}
+
 pub async fn find_channel_by_slug(
     pool: &DbPool,
     guild_id: &str,

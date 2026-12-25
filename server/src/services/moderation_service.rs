@@ -148,6 +148,8 @@ pub struct MuteStatusResponse {
 #[derive(Debug, Clone, Serialize)]
 pub struct KickActionResponse {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub guild_slug: String,
     pub actor_user_id: String,
     pub target_user_id: String,
@@ -159,7 +161,11 @@ pub struct KickActionResponse {
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceKickActionResponse {
     pub id: String,
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub guild_slug: String,
+    #[serde(skip)]
+    pub(crate) channel_id: String,
     pub channel_slug: String,
     pub actor_user_id: String,
     pub target_user_id: String,
@@ -203,6 +209,8 @@ pub struct UserContentReportResponse {
 pub struct BanActionResponse {
     pub id: String,
     pub ban_id: String,
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub guild_slug: String,
     pub actor_user_id: String,
     pub target_user_id: String,
@@ -461,6 +469,7 @@ pub async fn create_kick(
 
     Ok(KickActionResponse {
         id,
+        guild_id: guild.id,
         guild_slug: guild.slug,
         actor_user_id,
         target_user_id,
@@ -547,7 +556,9 @@ pub async fn create_voice_kick(
 
     Ok(VoiceKickActionResponse {
         id,
+        guild_id: guild.id,
         guild_slug: guild.slug,
+        channel_id: channel.id,
         channel_slug,
         actor_user_id,
         target_user_id,
@@ -949,13 +960,17 @@ pub async fn dismiss_report(
     Ok(to_report_queue_item_response(&guild.slug, queue_row))
 }
 
-pub async fn act_on_report(
+pub async fn act_on_report<F>(
     pool: &DbPool,
     attachment_config: &AttachmentConfig,
     actor_user_id: &str,
     guild_slug: &str,
     input: ActOnReportInput,
-) -> Result<ReportQueueItemResponse, AppError> {
+    on_member_removed: impl FnOnce(String, String, String, &'static str) -> F,
+) -> Result<ReportQueueItemResponse, AppError>
+where
+    F: Future<Output = ()>,
+{
     let actor_user_id = normalize_id(actor_user_id, "actor_user_id")?;
     let guild_slug = normalize_slug(guild_slug, "guild_slug")?;
     let report_id = normalize_id(&input.report_id, "report_id")?;
@@ -1016,6 +1031,7 @@ pub async fn act_on_report(
         ));
     }
 
+    let mut removed_member = None;
     let moderation_action_id_result: Result<Option<String>, AppError> = match action_type {
         moderation::MODERATION_ACTION_TYPE_WARN => create_warn_action(
             pool,
@@ -1051,7 +1067,10 @@ pub async fn act_on_report(
             },
         )
         .await
-        .map(|created| Some(created.id)),
+        .map(|created| {
+            removed_member = Some((created.guild_id, created.guild_slug, created.target_user_id));
+            Some(created.id)
+        }),
         moderation::MODERATION_ACTION_TYPE_BAN => {
             let delete_message_window = input
                 .delete_message_window
@@ -1070,7 +1089,11 @@ pub async fn act_on_report(
                 },
             )
             .await
-            .map(|created| Some(created.id))
+            .map(|created| {
+                removed_member =
+                    Some((created.guild_id, created.guild_slug, created.target_user_id));
+                Some(created.id)
+            })
         }
         _ => Err(AppError::ValidationError(
             "action_type must be one of: warn, mute, kick, ban".to_string(),
@@ -1097,6 +1120,11 @@ pub async fn act_on_report(
             return Err(action_error);
         }
     };
+
+    // The moderation action is committed even if the report cannot be finalized.
+    if let Some((guild_id, guild_slug, target_user_id)) = removed_member {
+        on_member_removed(guild_id, guild_slug, target_user_id, action_type).await;
+    }
 
     let finalized_at = Utc::now().to_rfc3339();
     let finalized = moderation::update_report_actioned(
@@ -1230,6 +1258,7 @@ pub async fn create_ban(
     Ok(BanActionResponse {
         id,
         ban_id,
+        guild_id: guild.id,
         guild_slug: guild.slug,
         actor_user_id,
         target_user_id,
@@ -3219,6 +3248,7 @@ mod tests {
                 duration_seconds: None,
                 delete_message_window: None,
             },
+            |_, _, _, _| async { panic!("no membership removal expected") },
         )
         .await
         .unwrap_err();
@@ -3359,6 +3389,7 @@ mod tests {
                 duration_seconds: Some(60),
                 delete_message_window: None,
             },
+            |_, _, _, _| async { panic!("no membership removal expected") },
         )
         .await
         .unwrap();
