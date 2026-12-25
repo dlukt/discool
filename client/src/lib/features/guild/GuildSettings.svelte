@@ -2,7 +2,7 @@
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
 
-import { goto } from '@mateothegreat/svelte5-router'
+import { goto, replace } from '@mateothegreat/svelte5-router'
 import { ApiError } from '$lib/api'
 import Modal from '$lib/components/Modal.svelte'
 import { toastState } from '$lib/feedback/toastStore.svelte'
@@ -256,9 +256,10 @@ async function handleSubmit(event: SubmitEvent) {
     selectedIcon = null
     statusMessage = 'Guild settings saved.'
     // Renaming changes the slug, so the /:guild/:channel URL must follow it or
-    // the shell would treat the old slug as unknown and bounce to home.
+    // the shell would treat the old slug as unknown and bounce to home. It has
+    // already replaced the old URL by now, so replace that one in turn.
     if (updated.slug !== previousSlug && activeChannel) {
-      await goto(`/${updated.slug}/${activeChannel}`)
+      replace(`/${updated.slug}/${activeChannel}`)
     }
   } catch (err) {
     errorMessage = messageFromError(err, 'Failed to save guild settings.')

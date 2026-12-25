@@ -1,7 +1,7 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
-import { goto, type RouteResult } from '@mateothegreat/svelte5-router'
+import { goto, type RouteResult, replace } from '@mateothegreat/svelte5-router'
 import { onMount, tick, untrack } from 'svelte'
 
 import Icon from '$lib/components/Icon.svelte'
@@ -946,6 +946,11 @@ $effect(() => {
   mobileVoiceSheetOpen = false
 })
 
+// Leaves a guild that is no longer accessible.
+// replace: its URL leads nowhere, so going back to it would only end up here
+// again.
+// untrack: navigating reads and writes router state, so tracking it would
+// re-run this effect until Svelte gives up.
 $effect(() => {
   if (shellMode !== 'channel') return
   if (guildState.loading) return
@@ -954,7 +959,7 @@ $effect(() => {
   const fallbackGuild = guildState.guilds[0]
   if (!fallbackGuild) {
     if (currentPath !== '/') {
-      void goto('/')
+      untrack(() => replace('/'))
     }
     return
   }
@@ -962,14 +967,14 @@ $effect(() => {
   const fallbackChannel = resolveGuildChannelSlug(fallbackGuild)
   if (!fallbackChannel) {
     if (currentPath !== '/') {
-      void goto('/')
+      untrack(() => replace('/'))
     }
     return
   }
 
   const fallbackPath = `/${fallbackGuild.slug}/${fallbackChannel}`
   if (currentPath === fallbackPath) return
-  void goto(fallbackPath)
+  untrack(() => replace(fallbackPath))
 })
 
 $effect(() => {

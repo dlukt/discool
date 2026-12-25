@@ -19,7 +19,10 @@ const { guildState } = vi.hoisted(() => {
   return { guildState }
 })
 
-const { goto } = vi.hoisted(() => ({ goto: vi.fn() }))
+const { goto, replace } = vi.hoisted(() => ({
+  goto: vi.fn(),
+  replace: vi.fn(),
+}))
 const { toastState } = vi.hoisted(() => ({
   toastState: { show: vi.fn() },
 }))
@@ -27,7 +30,7 @@ const { toastState } = vi.hoisted(() => ({
 vi.mock('./guildStore.svelte', () => ({
   guildState,
 }))
-vi.mock('@mateothegreat/svelte5-router', () => ({ goto }))
+vi.mock('@mateothegreat/svelte5-router', () => ({ goto, replace }))
 vi.mock('$lib/feedback/toastStore.svelte', () => ({ toastState }))
 
 import GuildSettings from './GuildSettings.svelte'
@@ -168,6 +171,7 @@ describe('GuildSettings', () => {
     guildState.deleteGuild.mockResolvedValue(undefined)
     goto.mockReset()
     goto.mockResolvedValue(undefined)
+    replace.mockReset()
   })
 
   it('saves owner edits for guild name and description', async () => {
@@ -222,7 +226,7 @@ describe('GuildSettings', () => {
       ),
     )
     await waitFor(() =>
-      expect(goto).toHaveBeenCalledWith('/renamed-hub/general'),
+      expect(replace).toHaveBeenCalledWith('/renamed-hub/general'),
     )
     expect(getByText('Guild settings saved.')).toBeInTheDocument()
   })
