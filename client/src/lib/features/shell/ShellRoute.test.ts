@@ -3,8 +3,9 @@ import { flushSync } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { routerGoto } = vi.hoisted(() => ({
+const { routerGoto, routerReplace } = vi.hoisted(() => ({
   routerGoto: vi.fn(async () => {}),
+  routerReplace: vi.fn(),
 }))
 
 type MockLifecycle =
@@ -247,6 +248,7 @@ const { guildState, channelState, dmState } = vi.hoisted(() => {
 
 vi.mock('@mateothegreat/svelte5-router', () => ({
   goto: routerGoto,
+  replace: routerReplace,
   route: vi.fn(() => () => {}),
 }))
 
@@ -487,6 +489,7 @@ describe('ShellRoute', () => {
     wsLifecycleState.value = 'disconnected'
     lifecycleListeners.clear()
     routerGoto.mockClear()
+    routerReplace.mockReset()
     guildState.loading = false
     guildState.guilds = [createLobbyGuild()]
     channelState.activeGuild = 'lobby'
@@ -582,8 +585,25 @@ describe('ShellRoute', () => {
     render(ShellRoute, props)
 
     await waitFor(() => {
-      expect(routerGoto).toHaveBeenCalledWith('/engineering/announcements')
+      expect(routerReplace).toHaveBeenCalledWith('/engineering/announcements')
     })
+  })
+
+  it.each([
+    { left: 'another guild', path: '/engineering/announcements' },
+    { left: 'no guild', path: '/' },
+  ])('leaves an inaccessible guild once with $left left', ({ left, path }) => {
+    guildState.guilds = left === 'no guild' ? [] : [createEngineeringGuild()]
+    // Navigating reads and writes router state, unlike the mocked function.
+    const router = new SvelteMap<string, number>()
+    routerReplace.mockImplementation(() => {
+      router.set('navigations', (router.get('navigations') ?? 0) + 1)
+    })
+
+    render(ShellRoute, buildProps())
+    flushSync()
+
+    expect(routerReplace.mock.calls).toEqual([[path]])
   })
 
   it('keeps desktop member rail mounted at fixed sidebar width', () => {

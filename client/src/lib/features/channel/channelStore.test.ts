@@ -271,6 +271,52 @@ describe('channelStore', () => {
     expect(channelState.categories[0]?.collapsed).toBe(true)
   })
 
+  it('marks the default channel the server picked after a deletion', async () => {
+    const channel = (slug: string, isDefault: boolean): TestChannel => ({
+      id: `id-${slug}`,
+      slug,
+      name: slug,
+      channelType: 'text',
+      position: 0,
+      isDefault,
+      categorySlug: null,
+      createdAt: '2026-02-28T00:00:00.000Z',
+    })
+    vi.mocked(channelApi.listChannels).mockResolvedValue([
+      channel('general', true),
+      channel('random', false),
+    ])
+    vi.mocked(channelApi.listCategories).mockResolvedValue([])
+    // The server lists categories first, but a new channel is appended here.
+    vi.mocked(channelApi.createChannel).mockResolvedValue({
+      ...channel('ops-chat', false),
+      categorySlug: 'ops',
+    })
+    vi.mocked(channelApi.deleteChannel).mockResolvedValue({
+      deletedSlug: 'general',
+      fallbackChannelSlug: 'ops-chat',
+    })
+
+    await channelState.loadChannels('guild-a')
+    await channelState.createChannel('guild-a', {
+      name: 'ops-chat',
+      channelType: 'text',
+      categorySlug: 'ops',
+    })
+    await channelState.deleteChannel('guild-a', 'general')
+
+    const defaults = (channels: TestChannel[]) =>
+      channels.map((item) => [item.slug, item.isDefault])
+    const expected = [
+      ['random', false],
+      ['ops-chat', true],
+    ]
+    expect(defaults(channelState.channels as TestChannel[])).toEqual(expected)
+    expect(
+      defaults(channelState.cachedChannelsByGuild['guild-a'] as TestChannel[]),
+    ).toEqual(expected)
+  })
+
   it('loads and mutates channel permission overrides with cache updates', async () => {
     vi.mocked(channelApi.listChannelPermissionOverrides).mockResolvedValue({
       roles: [

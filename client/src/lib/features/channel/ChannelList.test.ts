@@ -1,8 +1,10 @@
 import { fireEvent, render, waitFor, within } from '@testing-library/svelte'
+import { flushSync } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
-  goto,
+  replace,
   guildState,
   channelState,
   identityState,
@@ -10,7 +12,7 @@ const {
   setVoiceParticipants,
   clearVoiceParticipants,
 } = vi.hoisted(() => {
-  const goto = vi.fn()
+  const replace = vi.fn()
   const voiceParticipantsByChannel = new Map<
     string,
     Array<{
@@ -89,7 +91,7 @@ const {
   }
 
   return {
-    goto,
+    replace,
     guildState,
     channelState,
     identityState,
@@ -119,7 +121,7 @@ const {
 })
 
 vi.mock('@mateothegreat/svelte5-router', () => ({
-  goto,
+  replace,
   route: () => undefined,
 }))
 
@@ -572,10 +574,6 @@ describe('ChannelList', () => {
         },
       )
     })
-    await waitFor(() => {
-      expect(goto).toHaveBeenCalledWith('/lobby/general-chat')
-    })
-
     await fireEvent.click(getByLabelText('Open channel actions for Team Voice'))
     await fireEvent.click(getByRole('menuitem', { name: 'Delete channel' }))
 
@@ -595,6 +593,92 @@ describe('ChannelList', () => {
         'lobby',
         'team-voice',
       )
+    })
+  })
+
+  describe('when the open channel is no longer in the list', () => {
+    // The mocked store and router are not reactive, but the real ones are.
+    const reactive = new SvelteMap<string, unknown>()
+
+    beforeEach(() => {
+      const initial = channelState.channels
+      reactive.set('channels', initial)
+      Object.defineProperty(channelState, 'channels', {
+        configurable: true,
+        enumerable: true,
+        get: () => reactive.get('channels'),
+        set: (next) => reactive.set('channels', next),
+      })
+      replace.mockImplementation(() => {
+        const count = (reactive.get('navigations') as number | undefined) ?? 0
+        reactive.set('navigations', count + 1)
+      })
+      return () => {
+        replace.mockReset()
+        Object.defineProperty(channelState, 'channels', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: initial,
+        })
+      }
+    })
+
+    function renameChannel(slug: string, nextSlug: string) {
+      channelState.channels = channelState.channels.map((channel) =>
+        channel.slug === slug ? { ...channel, slug: nextSlug } : channel,
+      )
+      flushSync()
+    }
+
+    function deleteChannel(slug: string) {
+      channelState.channels = channelState.channels.filter(
+        (channel) => channel.slug !== slug,
+      )
+      flushSync()
+    }
+
+    it('goes straight to the new slug of a renamed channel, once', () => {
+      render(ChannelList, { activeGuild: 'lobby', activeChannel: 'team-voice' })
+      flushSync()
+
+      renameChannel('team-voice', 'lounge')
+
+      expect(replace.mock.calls).toEqual([['/lobby/lounge']])
+    })
+
+    it('stays put when another channel is renamed', () => {
+      render(ChannelList, { activeGuild: 'lobby', activeChannel: 'general' })
+      flushSync()
+
+      renameChannel('team-voice', 'lounge')
+
+      expect(replace).not.toHaveBeenCalled()
+    })
+
+    it('opens the default channel once when the channel is deleted', () => {
+      render(ChannelList, { activeGuild: 'lobby', activeChannel: 'team-voice' })
+      flushSync()
+
+      deleteChannel('team-voice')
+
+      expect(replace.mock.calls).toEqual([['/lobby/general']])
+    })
+
+    it('opens the first channel when the default one is deleted', () => {
+      render(ChannelList, { activeGuild: 'lobby', activeChannel: 'general' })
+      flushSync()
+
+      deleteChannel('general')
+
+      expect(replace.mock.calls).toEqual([['/lobby/team-voice']])
+    })
+
+    it('opens the default channel for a slug that never existed', () => {
+      render(ChannelList, { activeGuild: 'lobby', activeChannel: 'nope' })
+      flushSync()
+
+      expect(replace.mock.calls).toEqual([['/lobby/general']])
     })
   })
 

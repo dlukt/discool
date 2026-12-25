@@ -1,7 +1,7 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
-import { goto } from '@mateothegreat/svelte5-router'
+import { replace } from '@mateothegreat/svelte5-router'
 import { onMount, tick, untrack } from 'svelte'
 
 import { ApiError } from '$lib/api'
@@ -218,16 +218,29 @@ $effect(() => {
   )
 })
 
+// Leaves a channel that was deleted, and follows one that was renamed.
+let lastOpenChannel: { slug: string; id: string } | null = null
 $effect(() => {
   if (!activeGuild || channelState.activeGuild !== activeGuild) return
   if (channels.length === 0) return
-  if (channels.some((item) => item.slug === activeChannel)) return
+  const current = channels.find((item) => item.slug === activeChannel)
+  if (current) {
+    lastOpenChannel = { slug: current.slug, id: current.id }
+    return
+  }
 
-  const fallback =
-    channels.find((item) => item.isDefault)?.slug ?? channels[0]?.slug ?? null
-  if (!fallback || fallback === activeChannel) return
+  const renamedId =
+    lastOpenChannel?.slug === activeChannel ? lastOpenChannel.id : null
+  const next =
+    channels.find((item) => item.id === renamedId) ??
+    channels.find((item) => item.isDefault) ??
+    channels[0]
 
-  void goto(`/${activeGuild}/${fallback}`)
+  // replace: the old URL leads nowhere, so going back to it would only end up
+  // here again.
+  // untrack: navigating reads and writes router state, so tracking it would
+  // re-run this effect until Svelte gives up.
+  untrack(() => replace(`/${activeGuild}/${next.slug}`))
 })
 
 $effect(() => {
@@ -483,17 +496,10 @@ async function handleRenameSubmit(event: SubmitEvent) {
 
   renameSubmitting = true
   try {
-    const guildSlug = activeGuild
-    const previousSlug = renameTarget.slug
-    const updated = await channelState.updateChannel(guildSlug, previousSlug, {
+    await channelState.updateChannel(activeGuild, renameTarget.slug, {
       name: renameName.trim(),
     })
     closeRenameDialog()
-    const stillOpen =
-      guildSlug === activeGuild && previousSlug === activeChannel
-    if (stillOpen && updated.slug !== previousSlug) {
-      await goto(`/${guildSlug}/${updated.slug}`)
-    }
   } catch (err) {
     renameError = messageFromError(err, 'Failed to rename channel.')
   } finally {
@@ -564,13 +570,8 @@ async function confirmDeleteChannel() {
   deleteSubmitting = true
   deleteError = null
   try {
-    const guildSlug = activeGuild
-    const deletingSlug = deleteTarget.slug
-    const deleted = await channelState.deleteChannel(guildSlug, deletingSlug)
+    await channelState.deleteChannel(activeGuild, deleteTarget.slug)
     closeDeleteDialog()
-    if (guildSlug === activeGuild && deletingSlug === activeChannel) {
-      await goto(`/${guildSlug}/${deleted.fallbackChannelSlug}`)
-    }
   } catch (err) {
     deleteError = messageFromError(err, 'Failed to delete channel.')
   } finally {
