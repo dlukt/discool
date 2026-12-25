@@ -1,16 +1,17 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import Icon from '$lib/components/Icon.svelte'
 import { type ToastVariant, toastState } from '$lib/feedback/toastStore.svelte'
 
 function classesForVariant(variant: ToastVariant): string {
   if (variant === 'error') {
-    return 'border-destructive/40 bg-destructive/10 text-destructive'
+    return 'border-l-destructive'
   }
   if (variant === 'success') {
-    return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+    return 'border-l-positive'
   }
-  return 'border-border bg-card text-foreground'
+  return 'border-l-primary'
 }
 
 function handleFocusOut(event: FocusEvent, toastId: string): void {
@@ -32,14 +33,14 @@ let visibleToasts = $derived.by(() => {
 </script>
 
 <div
-  class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 px-3 sm:px-0"
+  class="pointer-events-none fixed right-4 bottom-20 z-60 flex w-full max-w-sm flex-col gap-2 px-3 sm:px-0"
   data-testid="toast-viewport"
   aria-live="polite"
   aria-atomic="false"
 >
   {#each visibleToasts as toast (toast.id)}
     <section
-      class={`pointer-events-auto rounded-md border p-3 shadow-lg ${classesForVariant(toast.variant)}`}
+      class={`pointer-events-auto rounded-lg border border-l-4 bg-popover p-3 text-foreground shadow-xl ${classesForVariant(toast.variant)}`}
       role={toast.variant === 'error' ? 'alert' : 'status'}
       data-testid="toast-item"
       onmouseenter={() => toastState.pause(toast.id)}
@@ -51,12 +52,12 @@ let visibleToasts = $derived.by(() => {
         <p class="min-w-0 flex-1 text-sm">{toast.message}</p>
         <button
           type="button"
-          class="rounded px-1 text-xs hover:bg-background/20"
+          class="icon-btn -my-1 -mr-1"
           onclick={() => toastState.dismiss(toast.id)}
           aria-label="Dismiss notification"
           data-testid="toast-dismiss"
         >
-          Dismiss
+          <Icon name="close" class="size-4.5" />
         </button>
       </div>
 
@@ -64,7 +65,7 @@ let visibleToasts = $derived.by(() => {
         <div class="mt-2 flex justify-end">
           <button
             type="button"
-            class="rounded-md border border-current/30 px-2 py-1 text-xs font-medium hover:bg-background/20"
+            class="btn btn-secondary btn-sm"
             onclick={() => toastState.runAction(toast.id)}
             data-testid="toast-action"
           >

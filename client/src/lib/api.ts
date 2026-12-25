@@ -208,6 +208,24 @@ export async function apiFetch<T>(
   })
 }
 
+/** Fetches a binary resource (image, attachment) that needs the session token. */
+export async function apiFetchBlob(path: string): Promise<Blob> {
+  const headers = new Headers()
+  if (sessionToken) headers.set('authorization', `Bearer ${sessionToken}`)
+
+  const res = await fetch(path, { headers })
+  if (res.ok) return res.blob()
+
+  const apiErr = apiErrorFromPayload(parseJson(await res.text()))
+  if (res.status === 401) handleUnauthorized()
+  throw (
+    apiErr ??
+    new ApiError('HTTP_ERROR', res.statusText || `HTTP ${res.status}`, {
+      status: res.status,
+    })
+  )
+}
+
 export type CursorPage<T> = {
   data: T
   cursor: string | null
@@ -339,6 +357,10 @@ export async function downloadBackup(): Promise<void> {
       'discool-backup.bin',
   )
 
+  saveBlob(blob, filename)
+}
+
+export function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   try {
     const a = document.createElement('a')

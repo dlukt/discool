@@ -1,5 +1,8 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import Icon from '$lib/components/Icon.svelte'
+import type { IconName } from '$lib/components/icons'
 import type { VoiceConnectionStatus } from './types'
 
 type Props = {
@@ -47,9 +50,20 @@ let qualityLabel = $derived.by(() => {
 })
 
 let qualityClass = $derived.by(() => {
-  if (quality === 'green') return 'bg-emerald-500'
-  if (quality === 'yellow') return 'bg-amber-400'
+  if (quality === 'green') return 'bg-positive'
+  if (quality === 'yellow') return 'bg-warning'
   return 'bg-destructive'
+})
+
+let heading = $derived.by(() => {
+  if (connectionState === 'connected') return 'Voice Connected'
+  return 'Connecting…'
+})
+
+let headingTone = $derived.by(() => {
+  if (quality === 'green') return 'text-[#6fcf87]'
+  if (quality === 'yellow') return 'text-warning'
+  return 'text-danger'
 })
 
 let reconnectAnimationClass = $derived(
@@ -63,7 +77,7 @@ let reconnectStatusLabel = $derived.by(() => {
 })
 
 let reconnectStatusTone = $derived(
-  connectionState === 'failed' ? 'text-destructive' : 'text-muted-foreground',
+  connectionState === 'failed' ? 'text-danger' : 'text-muted-foreground',
 )
 
 let voiceControlAnnouncement = $derived.by(() => {
@@ -109,9 +123,66 @@ function handleMobileBarPointerUp(event: PointerEvent): void {
 }
 </script>
 
+{#snippet control(options: {
+  icon: IconName
+  label: string
+  testid: string
+  engaged: boolean
+  tone: 'danger' | 'neutral'
+  large?: boolean
+  onclick: () => void
+})}
+  <button
+    type="button"
+    class={`inline-flex shrink-0 items-center justify-center rounded-lg transition-colors ${
+      options.large ? 'size-12' : 'size-9'
+    } ${
+      !options.engaged
+        ? 'bg-white/8 text-foreground hover:bg-white/14 hover:text-heading'
+        : options.tone === 'danger'
+          ? 'bg-destructive/25 text-danger hover:bg-destructive/35'
+          : 'bg-white/20 text-heading'
+    }`}
+    onclick={options.onclick}
+    aria-label={options.label}
+    title={options.label}
+    data-testid={options.testid}
+  >
+    <Icon name={options.icon} />
+  </button>
+{/snippet}
+
+{#snippet muteControl(large: boolean)}
+  {@render control({
+    icon: isMuted ? 'micOff' : 'mic',
+    label: isMuted ? 'Unmute microphone' : 'Mute microphone',
+    testid: 'voice-bar-toggle-mute',
+    engaged: isMuted,
+    tone: 'danger',
+    large,
+    onclick: onToggleMute,
+  })}
+{/snippet}
+
+{#snippet reconnectStatus(className: string)}
+  <p
+    class={className}
+    data-testid="voice-bar-status"
+    aria-live={connectionState === 'failed' ? 'assertive' : 'polite'}
+  >
+    {reconnectStatusLabel}
+  </p>
+{/snippet}
+
+{#snippet announcement()}
+  <p class="sr-only" aria-live="polite" data-testid="voice-bar-live">
+    {voiceControlAnnouncement}
+  </p>
+{/snippet}
+
 {#if isMobileVariant}
   <section
-    class="touch-manipulation rounded-md border border-border bg-card/80 p-2"
+    class="touch-manipulation rounded-lg border bg-raised p-2"
     aria-label="Voice controls"
     data-testid="voice-bar"
     onpointerdown={handleMobileBarPointerDown}
@@ -119,24 +190,16 @@ function handleMobileBarPointerUp(event: PointerEvent): void {
     onpointercancel={handleMobileBarPointerCancel}
   >
     <div class="flex items-center gap-2">
+      {@render muteControl(true)}
       <button
         type="button"
-        class={`inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-md border text-lg hover:bg-muted ${isMuted ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-border bg-background text-foreground'}`}
-        onclick={onToggleMute}
-        aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-        data-testid="voice-bar-toggle-mute"
-      >
-        {isMuted ? '🎤✕' : '🎤'}
-      </button>
-      <button
-        type="button"
-        class="min-w-0 flex-1 rounded-md px-2 py-2 text-left hover:bg-muted"
+        class="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-left hover:bg-white/5"
         onclick={openSheet}
         aria-label="Open voice controls"
         data-testid="voice-bar-open-sheet"
       >
         <p
-          class="truncate text-sm font-medium text-foreground"
+          class="truncate text-sm font-semibold text-heading"
           data-testid="voice-bar-channel"
         >
           #{channelName}
@@ -150,94 +213,75 @@ function handleMobileBarPointerUp(event: PointerEvent): void {
       </button>
     </div>
     {#if reconnectStatusLabel}
-      <p
-        class={`mt-2 text-xs ${reconnectStatusTone}`}
-        data-testid="voice-bar-status"
-        aria-live={connectionState === 'failed' ? 'assertive' : 'polite'}
-      >
-        {reconnectStatusLabel}
-      </p>
+      {@render reconnectStatus(`mt-1 text-xs ${reconnectStatusTone}`)}
     {/if}
-    <p class="sr-only" aria-live="polite" data-testid="voice-bar-live">
-      {voiceControlAnnouncement}
-    </p>
+    {@render announcement()}
   </section>
 {:else}
   <section
-    class="rounded-md border border-border bg-card/80 px-3 py-2"
+    class="rounded-lg border bg-raised px-3 py-2"
     aria-label="Voice controls"
     data-testid="voice-bar"
   >
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="flex flex-wrap items-center gap-3">
+      <Icon
+        name="signal"
+        class={`size-5 ${headingTone} ${reconnectAnimationClass}`}
+      />
       <div class="min-w-0">
-        <p
-          class="truncate text-sm font-medium text-foreground"
-          data-testid="voice-bar-channel"
-        >
-          #{channelName}
-        </p>
-        <p class="truncate text-xs text-muted-foreground" data-testid="voice-bar-guild">
-          {guildName}
+        {#if reconnectStatusLabel}
+          {@render reconnectStatus(`text-sm font-semibold ${headingTone}`)}
+        {:else}
+          <p class={`text-sm font-semibold ${headingTone}`}>{heading}</p>
+        {/if}
+        <p class="flex min-w-0 gap-1 text-xs text-muted-foreground">
+          <span class="truncate" data-testid="voice-bar-channel">
+            #{channelName}
+          </span>
+          <span aria-hidden="true">/</span>
+          <span class="truncate" data-testid="voice-bar-guild">{guildName}</span>
         </p>
       </div>
-      <div class="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+      <div class="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
         <span
-          class={`h-2.5 w-2.5 rounded-full ${qualityClass} ${reconnectAnimationClass}`}
+          class={`size-2 rounded-full ${qualityClass} ${reconnectAnimationClass}`}
           data-testid="voice-bar-quality-dot"
           data-quality={quality}
         ></span>
         <span>{qualityLabel}</span>
       </div>
-      <div class="flex items-center gap-1">
+      <div class="flex items-center gap-2">
+        {@render control({
+          icon: 'members',
+          label: isParticipantsOpen
+            ? 'Hide voice participants'
+            : 'Show voice participants',
+          testid: 'voice-bar-toggle-participants',
+          engaged: isParticipantsOpen,
+          tone: 'neutral',
+          onclick: onToggleParticipants,
+        })}
+        {@render muteControl(false)}
+        {@render control({
+          icon: isDeafened ? 'headphonesOff' : 'headphones',
+          label: isDeafened ? 'Undeafen audio' : 'Deafen audio',
+          testid: 'voice-bar-toggle-deafen',
+          engaged: isDeafened,
+          tone: 'danger',
+          onclick: onToggleDeafen,
+        })}
         <button
           type="button"
-          class={`rounded-md border px-2 py-1 text-xs font-medium hover:bg-muted ${isParticipantsOpen ? 'border-fire/40 bg-fire/10 text-fire-foreground' : 'border-border bg-background text-foreground'}`}
-          onclick={onToggleParticipants}
-          aria-label={isParticipantsOpen ? 'Hide voice participants' : 'Show voice participants'}
-          data-testid="voice-bar-toggle-participants"
-        >
-          👥
-        </button>
-        <button
-          type="button"
-          class={`rounded-md border px-2 py-1 text-xs font-medium hover:bg-muted ${isMuted ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-border bg-background text-foreground'}`}
-          onclick={onToggleMute}
-          aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-          data-testid="voice-bar-toggle-mute"
-        >
-          {isMuted ? '🎤✕' : '🎤'}
-        </button>
-        <button
-          type="button"
-          class={`rounded-md border px-2 py-1 text-xs font-medium hover:bg-muted ${isDeafened ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-border bg-background text-foreground'}`}
-          onclick={onToggleDeafen}
-          aria-label={isDeafened ? 'Undeafen audio' : 'Deafen audio'}
-          data-testid="voice-bar-toggle-deafen"
-        >
-          {isDeafened ? '🎧✕' : '🎧'}
-        </button>
-        <button
-          type="button"
-          class="rounded-md border border-fire/40 bg-fire px-2 py-1 text-xs font-medium text-fire-foreground hover:opacity-90"
+          class="inline-flex h-9 w-12 items-center justify-center rounded-lg bg-destructive text-white hover:bg-[#b42831]"
           onclick={onDisconnect}
           aria-label="Disconnect from voice channel"
+          title="Disconnect"
           data-testid="voice-bar-disconnect"
         >
-          📞
+          <Icon name="phoneHangup" />
         </button>
       </div>
     </div>
-    {#if reconnectStatusLabel}
-      <p
-        class={`mt-2 text-xs ${reconnectStatusTone}`}
-        data-testid="voice-bar-status"
-        aria-live={connectionState === 'failed' ? 'assertive' : 'polite'}
-      >
-        {reconnectStatusLabel}
-      </p>
-    {/if}
-    <p class="sr-only" aria-live="polite" data-testid="voice-bar-live">
-      {voiceControlAnnouncement}
-    </p>
+    {@render announcement()}
   </section>
 {/if}

@@ -27,7 +27,7 @@ describe('ToastViewport', () => {
       '[data-testid="toast-viewport"]',
     ) as HTMLElement | null
     expect(viewport).toBeInTheDocument()
-    expect(viewport?.className).toContain('bottom-4')
+    expect(viewport?.className).toContain('bottom-20')
     expect(viewport?.className).toContain('right-4')
 
     await waitFor(() => {

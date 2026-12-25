@@ -2,7 +2,13 @@
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
 // biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
 import { onMount, tick, untrack } from 'svelte'
+import type { Attachment } from 'svelte/attachments'
 import AdminPanel from '$lib/components/AdminPanel.svelte'
+import Icon from '$lib/components/Icon.svelte'
+import type { IconName } from '$lib/components/icons'
+import Modal from '$lib/components/Modal.svelte'
+import { channelState } from '$lib/features/channel/channelStore.svelte'
+import { dmState } from '$lib/features/dm/dmStore.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
 import {
   GUILD_PERMISSION_CATALOG,
@@ -36,8 +42,11 @@ import {
 } from '$lib/feedback/userFacingError'
 import { wsClient } from '$lib/ws/client'
 import type { WsLifecycleState } from '$lib/ws/protocol'
+import { drafts } from './drafts'
 import MessageBubble from './MessageBubble.svelte'
+import { renderMessageMarkdown } from './messageMarkdown'
 import { type ChatAuthorInput, messageState } from './messageStore.svelte'
+import { formatDayDivider, isSameDay } from './messageTime'
 import type { ChatMessage } from './types'
 
 type Props = {
@@ -49,6 +58,8 @@ type Props = {
   isAdmin: boolean
   showRecoveryNudge: boolean
   showVoiceControls?: boolean
+  /** False while the shell shows another panel instead (mobile). */
+  visible?: boolean
   onOpenSettings?: () => void | Promise<void>
   onDismissRecoveryNudge?: () => void | Promise<void>
 }
@@ -58,6 +69,8 @@ type VirtualTimelineRow = {
   top: number
   height: number
   compact: boolean
+  /** Set on the first message of a calendar day. */
+  dayLabel: string | null
   message: ChatMessage
 }
 
@@ -65,14 +78,20 @@ type ComposerEditState = {
   messageId: string
 }
 
-const MESSAGE_ROW_HEIGHT = 74
-const COMPACT_MESSAGE_ROW_HEIGHT = 46
-const SYSTEM_ROW_HEIGHT = 36
+// Rows are measured once rendered; these only size the ones that haven't been.
+const MESSAGE_ROW_HEIGHT = 66
+const COMPACT_MESSAGE_ROW_HEIGHT = 26
+const SYSTEM_ROW_HEIGHT = 28
+const DAY_DIVIDER_HEIGHT = 38
 const IMAGE_ATTACHMENT_HEIGHT = 220
-const FILE_ATTACHMENT_ROW_HEIGHT = 60
-const EMBED_CARD_HEIGHT = 146
-const ATTACHMENT_ROW_GAP = 8
-const MARKDOWN_LINE_HEIGHT = 18
+const FILE_ATTACHMENT_ROW_HEIGHT = 66
+const EMBED_CARD_HEIGHT = 110
+const REACTION_ROW_HEIGHT = 34
+const ATTACHMENT_ROW_GAP = 4
+const MARKDOWN_LINE_HEIGHT = 22
+const ESTIMATED_CHARS_PER_LINE = 110
+const GROUPING_WINDOW_MS = 7 * 60_000
+const AT_BOTTOM_THRESHOLD_PX = 24
 const VIRTUAL_OVERSCAN_PX = 320
 const HISTORY_LOAD_TRIGGER_PX = 120
 const JUMP_TO_PRESENT_THRESHOLD_PX = 320
@@ -92,17 +111,11 @@ let {
   isAdmin,
   showRecoveryNudge,
   showVoiceControls = true,
+  visible = true,
   onOpenSettings,
   onDismissRecoveryNudge,
 }: Props = $props()
 
-let detailText = $derived(
-  mode === 'channel'
-    ? `#${activeChannel} in ${activeGuild}`
-    : mode === 'dm' && activeDm
-      ? `Direct message (${activeDm})`
-      : `Signed in as ${displayName}.`,
-)
 let isChannelMode = $derived(mode === 'channel')
 let isDmMode = $derived(mode === 'dm')
 let isConversationMode = $derived(isChannelMode || isDmMode)
@@ -141,6 +154,13 @@ let composerValue = $state('')
 let composerSelection = $state({ start: 0, end: 0 })
 let composerEdit = $state<ComposerEditState | null>(null)
 let timelineViewport = $state<HTMLDivElement | null>(null)
+let timelineRows = $state<HTMLDivElement | null>(null)
+let timelineRowsTop = $state(0)
+let measuredRowHeights = $state<Record<string, number>>({})
+// Whether the timeline follows new content. Not derived from the scroll offset:
+// content that grows (an image loading) also moves us away from the bottom.
+let pinnedToBottom = true
+let lastScrollTop = 0
 let scrollTop = $state(0)
 let viewportHeight = $state(320)
 let distanceFromBottomPx = $state(0)
@@ -185,6 +205,58 @@ let channelKey = $derived(
       : null,
 )
 let activeDmSlug = $derived(mode === 'dm' ? activeDm?.trim() || null : null)
+
+// This component stays mounted while the conversation changes, so unsent text
+// has to be put away with the conversation it was written for. Otherwise Enter
+// would send it to whoever is on screen next.
+let composerKey: string | null = null
+// The upload the composer is waiting for. Leaving the conversation lets go of
+// it, so when it finishes it no longer touches what was typed since.
+let activeUpload: symbol | null = null
+
+/** Hands text that could not be sent back to its conversation. */
+function restoreDraft(key: string | null, text: string): void {
+  if (!key || !text) return
+  if (composerKey !== key) {
+    if (!drafts.has(key)) drafts.set(key, text)
+  } else if (!composerValue && !composerEdit) {
+    composerValue = text
+  }
+}
+
+/**
+ * Mirrors the composer into the draft store. Done while typing, not on the way
+ * out: when the layout changes, the replacement reads the store before this
+ * instance is torn down.
+ */
+function syncDraft(): void {
+  // Text of a message being edited is not a draft; leave the real one alone.
+  if (!composerKey || composerEdit) return
+  // Neither is text that is already on its way with an upload.
+  if (composerValue && !activeUpload) drafts.set(composerKey, composerValue)
+  else drafts.delete(composerKey)
+}
+
+$effect(() => {
+  void composerValue
+  untrack(syncDraft)
+})
+
+$effect.pre(() => {
+  const nextKey = channelKey
+  untrack(() => {
+    if (nextKey === composerKey) return
+    syncDraft()
+    activeUpload = null
+    composerKey = nextKey
+    composerEdit = null
+    composerValue = nextKey ? (drafts.get(nextKey) ?? '') : ''
+    composerSelection = { start: 0, end: 0 }
+    clearOperationStatusTimer()
+    operationStatusText = null
+    operationStatusTone = 'default'
+  })
+})
 
 $effect(() => {
   if (showVoiceBar) return
@@ -248,11 +320,13 @@ function estimateMessageRowHeight(
   const contentLineEstimate = message.content
     .split('\n')
     .reduce(
-      (lines, segment) => lines + Math.max(1, Math.ceil(segment.length / 90)),
+      (lines, segment) =>
+        lines +
+        Math.max(1, Math.ceil(segment.length / ESTIMATED_CHARS_PER_LINE)),
       0,
     )
-  if (contentLineEstimate > 2) {
-    extra += (contentLineEstimate - 2) * MARKDOWN_LINE_HEIGHT
+  if (contentLineEstimate > 1) {
+    extra += (contentLineEstimate - 1) * MARKDOWN_LINE_HEIGHT
   }
   if (message.content.includes('```')) {
     extra += 96
@@ -282,7 +356,21 @@ function estimateMessageRowHeight(
     extra += 12
   }
 
+  if (message.reactions.length > 0) extra += REACTION_ROW_HEIGHT
+
   return base + extra
+}
+
+/** Consecutive messages by one author share a single avatar and name. */
+function continuesPrevious(
+  message: ChatMessage,
+  previous: ChatMessage | null,
+): boolean {
+  if (!previous || previous.isSystem || message.isSystem) return false
+  if (previous.authorUserId !== message.authorUserId) return false
+  if (!isSameDay(previous.createdAt, message.createdAt)) return false
+  const gap = Date.parse(message.createdAt) - Date.parse(previous.createdAt)
+  return gap < GROUPING_WINDOW_MS
 }
 
 let virtualRows = $derived.by(() => {
@@ -291,21 +379,22 @@ let virtualRows = $derived.by(() => {
 
   for (const [index, message] of timelineMessages.entries()) {
     const previous = index > 0 ? timelineMessages[index - 1] : null
-    const compact =
-      Boolean(
-        previous &&
-          !previous.isSystem &&
-          !message.isSystem &&
-          previous.authorUserId === message.authorUserId &&
-          message.updatedAt === message.createdAt,
-      ) && !message.isSystem
-    const height = estimateMessageRowHeight(message, compact)
+    const compact = continuesPrevious(message, previous)
+    const dayLabel =
+      previous && isSameDay(previous.createdAt, message.createdAt)
+        ? null
+        : formatDayDivider(message.createdAt)
+    const height =
+      measuredRowHeights[message.id] ??
+      estimateMessageRowHeight(message, compact) +
+        (dayLabel ? DAY_DIVIDER_HEIGHT : 0)
 
     rows.push({
       id: message.id,
       top,
       height,
       compact,
+      dayLabel,
       message,
     })
     top += height
@@ -318,8 +407,9 @@ let virtualRows = $derived.by(() => {
 })
 
 let visibleRows = $derived.by(() => {
-  const start = Math.max(0, scrollTop - VIRTUAL_OVERSCAN_PX)
-  const end = scrollTop + viewportHeight + VIRTUAL_OVERSCAN_PX
+  const offset = scrollTop - timelineRowsTop
+  const start = Math.max(0, offset - VIRTUAL_OVERSCAN_PX)
+  const end = offset + viewportHeight + VIRTUAL_OVERSCAN_PX
   return virtualRows.rows.filter(
     (row) => row.top + row.height >= start && row.top <= end,
   )
@@ -423,11 +513,39 @@ let canSubmitComposer = $derived(
 let hasComposerSelection = $derived(
   composerSelection.end > composerSelection.start,
 )
-let emptyStateCopy = $derived(
+let activeChannelRecord = $derived(
   isChannelMode
-    ? `This is the beginning of #${activeChannel}. Say something!`
+    ? (channelState.channels.find(
+        (channel) => channel.slug === activeChannel,
+      ) ?? null)
+    : null,
+)
+let channelName = $derived(
+  isChannelMode ? (activeChannelRecord?.name ?? activeChannel) : '',
+)
+let introIcon = $derived.by((): IconName => {
+  if (!isChannelMode) return 'at'
+  return activeChannelRecord?.channelType === 'voice' ? 'volume' : 'hash'
+})
+let dmParticipantName = $derived(
+  dmState.conversations.find((entry) => entry.dmSlug === activeDmSlug)
+    ?.participant.displayName ?? null,
+)
+let introTitle = $derived(
+  isChannelMode
+    ? `Welcome to #${channelName}!`
+    : (dmParticipantName ?? 'Direct message'),
+)
+let introCopy = $derived(
+  isChannelMode
+    ? `This is the beginning of #${channelName}. Say something!`
     : 'This is the beginning of your direct conversation. Say something!',
 )
+let composerPlaceholder = $derived.by(() => {
+  if (isChannelMode && isMuted) return 'You are muted in this channel'
+  if (isChannelMode) return `Message #${channelName}`
+  return dmParticipantName ? `Message @${dmParticipantName}` : 'Message'
+})
 
 let typingUserDisplayNames = $derived.by(() => {
   const _messageVersion = messageState.version
@@ -706,6 +824,8 @@ async function sendComposerMessage() {
     setOperationStatus(muteStatusMessage, 'error')
     return
   }
+  // Enter on an empty composer is not a failed message.
+  if (!composerValue.trim() && !selectedAttachment) return
 
   if (composerEdit && isChannelMode) {
     setOperationStatus('Saving...')
@@ -716,8 +836,7 @@ async function sendComposerMessage() {
       composerValue,
     )
     if (sent) {
-      composerValue = ''
-      composerEdit = null
+      leaveEditMode()
       composerSelection = { start: 0, end: 0 }
       resetTypingStartThrottle()
       setOperationStatus('Saved.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
@@ -737,16 +856,24 @@ async function sendComposerMessage() {
       return
     }
     setOperationStatus('Uploading attachment...')
+    const uploadKey = channelKey
+    const caption = composerValue
+    const upload = Symbol('upload')
+    const isCurrent = () => activeUpload === upload
+    activeUpload = upload
+    syncDraft()
     attachmentUploadInFlight = true
     attachmentUploadProgress = 0
     try {
       await messageState.uploadAttachment(activeGuild, activeChannel, {
         file: selectedAttachment,
-        content: composerValue,
+        content: caption,
         onProgress: (percentage) => {
+          if (!isCurrent()) return
           attachmentUploadProgress = Math.max(0, Math.min(100, percentage))
         },
       })
+      if (!isCurrent()) return
       composerValue = ''
       composerSelection = { start: 0, end: 0 }
       clearSelectedAttachment()
@@ -757,40 +884,62 @@ async function sendComposerMessage() {
         OPERATION_STATUS_AUTO_CLEAR_MS,
       )
     } catch (error) {
-      attachmentError = messageFromError(error, 'Failed to upload attachment')
-      setOperationStatus(attachmentError, 'error')
-      toastState.show({ variant: 'error', message: attachmentError })
+      const message = messageFromError(error, 'Failed to upload attachment')
+      toastState.show({ variant: 'error', message })
+      if (!isCurrent()) {
+        restoreDraft(uploadKey, caption)
+        return
+      }
+      attachmentError = message
+      setOperationStatus(message, 'error')
     } finally {
-      attachmentUploadInFlight = false
-      attachmentUploadProgress = null
+      if (isCurrent()) {
+        activeUpload = null
+        syncDraft()
+        attachmentUploadInFlight = false
+        attachmentUploadProgress = null
+      }
     }
     return
   }
 
-  setOperationStatus(composerEdit ? 'Saving...' : 'Sending...')
+  setOperationStatus('Sending...')
   const contentToSend = composerValue
-  const sendChannel = activeGuild
-  const sendConversation = activeChannel
-  const sendDm = activeDmSlug
-
-  const sent = isChannelMode
-    ? messageState.sendMessage(
-        sendChannel,
-        sendConversation,
+  // Captured, because a retry can happen after moving to another conversation.
+  const target = {
+    key: channelKey,
+    isChannel: isChannelMode,
+    guild: activeGuild,
+    channel: activeChannel,
+    dm: activeDmSlug,
+  }
+  const send = (): boolean => {
+    if (target.isChannel) {
+      return messageState.sendMessage(
+        target.guild,
+        target.channel,
         contentToSend,
         author,
       )
-    : sendDm
-      ? messageState.sendDmMessage(sendDm, contentToSend, author)
-      : false
-
-  if (sent) {
-    if (composerValue === contentToSend) {
-      composerValue = ''
     }
+    if (!target.dm) return false
+    return messageState.sendDmMessage(target.dm, contentToSend, author)
+  }
+  const settle = (): void => {
+    if (composerKey !== target.key) {
+      if (target.key && drafts.get(target.key) === contentToSend) {
+        drafts.delete(target.key)
+      }
+      return
+    }
+    if (composerValue === contentToSend) composerValue = ''
     composerSelection = { start: 0, end: 0 }
     resetTypingStartThrottle()
     setOperationStatus('Sent.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
+  }
+
+  if (send()) {
+    settle()
     return
   }
 
@@ -802,23 +951,7 @@ async function sendComposerMessage() {
     message: sendFailureMessage,
     actionLabel: 'Retry?',
     onAction: () => {
-      const retried = isChannelMode
-        ? messageState.sendMessage(
-            sendChannel,
-            sendConversation,
-            contentToSend,
-            author,
-          )
-        : sendDm
-          ? messageState.sendDmMessage(sendDm, contentToSend, author)
-          : false
-      if (!retried) return
-      if (composerValue === contentToSend) {
-        composerValue = ''
-      }
-      composerSelection = { start: 0, end: 0 }
-      resetTypingStartThrottle()
-      setOperationStatus('Sent.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
+      if (send()) settle()
     },
   })
 }
@@ -858,9 +991,14 @@ function startEditingMessage(message: ChatMessage): void {
   })
 }
 
-function cancelComposerEdit(): void {
+/** Back to whatever was being written before the edit began. */
+function leaveEditMode(): void {
   composerEdit = null
-  composerValue = ''
+  composerValue = (composerKey && drafts.get(composerKey)) || ''
+}
+
+function cancelComposerEdit(): void {
+  leaveEditMode()
   composerSelection = { start: 0, end: 0 }
   resetTypingStartThrottle()
   composerInput?.focus()
@@ -1148,27 +1286,133 @@ function updateViewportMetrics(
   }
 
   scrollTop = target.scrollTop
+  timelineRowsTop = timelineRows?.offsetTop ?? 0
   viewportHeight = target.clientHeight || 320
   distanceFromBottomPx = Math.max(
     0,
     target.scrollHeight - (target.scrollTop + target.clientHeight),
   )
 
+  if (isNearBottom()) pinnedToBottom = true
+  else if (target.scrollTop < lastScrollTop) pinnedToBottom = false
+  lastScrollTop = target.scrollTop
+
+  // Zero means "follow the newest message", so a timeline left at the bottom
+  // reopens at the bottom even if messages arrived in the meantime.
+  const canScroll = target.scrollHeight > target.clientHeight
+  const savedScrollTop = canScroll && pinnedToBottom ? 0 : target.scrollTop
+
   if (isChannelMode) {
-    messageState.setScrollTop(guildSlug, channelSlug, target.scrollTop)
-    if (distanceFromBottomPx <= 24) {
+    messageState.setScrollTop(guildSlug, channelSlug, savedScrollTop)
+    if (isNearBottom()) {
       messageState.clearPendingNew(guildSlug, channelSlug)
     }
   } else if (isDmMode && activeDmSlug) {
-    messageState.setScrollTopForDm(activeDmSlug, target.scrollTop)
-    if (distanceFromBottomPx <= 24) {
+    messageState.setScrollTopForDm(activeDmSlug, savedScrollTop)
+    if (isNearBottom()) {
       messageState.clearPendingNewForDm(activeDmSlug)
     }
   }
 }
 
-function isNearBottom(threshold = 24): boolean {
+function isNearBottom(threshold = AT_BOTTOM_THRESHOLD_PX): boolean {
   return distanceFromBottomPx <= threshold
+}
+
+function scrollToBottom(): void {
+  const viewport = timelineViewport
+  if (!viewport) return
+  viewport.scrollTop = viewport.scrollHeight
+  pinnedToBottom = true
+  updateViewportMetrics(viewport)
+}
+
+/**
+ * Applies measured heights without the content jumping: stay pinned to the
+ * bottom if we were there, otherwise absorb growth above the visible area.
+ */
+function applyRowHeights(changes: Map<string, number>): void {
+  const next = { ...measuredRowHeights }
+  let shiftAbove = 0
+  let changed = false
+  for (const row of virtualRows.rows) {
+    const height = changes.get(row.id)
+    if (height === undefined || Math.abs(height - row.height) < 0.5) continue
+    changed = true
+    next[row.id] = height
+    if (timelineRowsTop + row.top + row.height <= scrollTop) {
+      shiftAbove += height - row.height
+    }
+  }
+  if (!changed) return
+  measuredRowHeights = next
+
+  void tick().then(() => {
+    const viewport = timelineViewport
+    if (!viewport) return
+    if (pinnedToBottom) {
+      scrollToBottom()
+    } else if (shiftAbove !== 0) {
+      viewport.scrollTop += shiftAbove
+      updateViewportMetrics(viewport)
+    }
+  })
+}
+
+let pendingRowHeights = new Map<string, number>()
+
+function queueRowHeight(
+  node: HTMLElement,
+  height: number,
+  schedule: (flush: () => void) => void,
+): void {
+  const id = node.dataset.rowId
+  if (!id || height <= 0) return
+  if (pendingRowHeights.size === 0) {
+    schedule(() => {
+      const heights = pendingRowHeights
+      pendingRowHeights = new Map()
+      applyRowHeights(heights)
+    })
+  }
+  pendingRowHeights.set(id, height)
+}
+
+const rowObserver =
+  typeof ResizeObserver === 'undefined'
+    ? null
+    : new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          queueRowHeight(
+            entry.target as HTMLElement,
+            entry.borderBoxSize[0]?.blockSize ?? 0,
+            // Relayout inside the callback would trip the observer's loop guard.
+            requestAnimationFrame,
+          )
+        }
+      })
+
+// Measure on mount so the first paint is already laid out correctly; the
+// observer then only reports real changes such as an image loading.
+const observeRow: Attachment<HTMLElement> = (node) => {
+  queueRowHeight(node, node.getBoundingClientRect().height, queueMicrotask)
+  rowObserver?.observe(node)
+  return () => rowObserver?.unobserve(node)
+}
+
+// The viewport shrinks when the composer grows or a banner appears.
+const observeViewport: Attachment<HTMLDivElement> = (node) => {
+  if (typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(() => {
+    requestAnimationFrame(() => {
+      // Hidden elements measure 0, which would look like being at the bottom.
+      if (!visible) return
+      if (pinnedToBottom) scrollToBottom()
+      else updateViewportMetrics(node)
+    })
+  })
+  observer.observe(node)
+  return () => observer.disconnect()
 }
 
 async function loadOlderHistoryIfNeeded(): Promise<void> {
@@ -1217,7 +1461,7 @@ async function loadOlderHistoryIfNeeded(): Promise<void> {
 
 function handleTimelineScroll(event: Event): void {
   const target = event.currentTarget as HTMLDivElement | null
-  if (!target) return
+  if (!target || !visible) return
   updateViewportMetrics(target, activeGuild, activeChannel)
   if (target.scrollTop <= HISTORY_LOAD_TRIGGER_PX) {
     void loadOlderHistoryIfNeeded()
@@ -1234,6 +1478,8 @@ function jumpToPresent(): void {
   } else if (isDmMode && activeDmSlug) {
     messageState.clearPendingNewForDm(activeDmSlug)
   }
+  // On touch devices this would open the keyboard over the messages.
+  if (window.matchMedia?.('(pointer: fine)').matches) composerInput?.focus()
 }
 
 async function jumpToChannelMessage(messageId: string): Promise<void> {
@@ -1273,7 +1519,9 @@ async function jumpToChannelMessage(messageId: string): Promise<void> {
 
   const centeredTop = Math.max(
     0,
-    row.top - Math.max(0, Math.round((viewport.clientHeight - row.height) / 2)),
+    (timelineRows?.offsetTop ?? 0) +
+      row.top -
+      Math.max(0, Math.round((viewport.clientHeight - row.height) / 2)),
   )
   viewport.scrollTop = centeredTop
   updateViewportMetrics(viewport, jumpGuild, jumpChannel)
@@ -1456,12 +1704,21 @@ $effect(() => {
 })
 
 $effect(() => {
-  if (!isConversationMode) {
+  void composerValue
+  if (!composerInput) return
+  composerInput.style.height = 'auto'
+  composerInput.style.height = `${composerInput.scrollHeight}px`
+})
+
+$effect(() => {
+  if (!isConversationMode || !visible) {
+    // Not on screen, so not "active": new messages have to count as unread.
+    // Forgetting the key restores the scroll position when it is shown again.
     restoringTimelineKey = null
     lastTailMessageId = null
     skipNextTailChange = false
     messageState.setActiveDm(null)
-    wsClient.setDmSubscription?.(null)
+    if (!isConversationMode) wsClient.setDmSubscription?.(null)
     return
   }
 
@@ -1518,8 +1775,10 @@ $effect(() => {
       : restoreDm
         ? messageState.scrollTopForDm(restoreDm)
         : 0
+    pinnedToBottom = savedTop <= 0
     if (savedTop > 0) {
       viewport.scrollTop = savedTop
+      lastScrollTop = savedTop
     } else {
       viewport.scrollTop = viewport.scrollHeight
       if (isChannelMode) {
@@ -1537,7 +1796,7 @@ $effect(() => {
 })
 
 $effect(() => {
-  if (!isConversationMode) return
+  if (!isConversationMode || !visible) return
 
   const _messageVersion = messageState.version
   const _blockVersion = blockState.version
@@ -1553,8 +1812,11 @@ $effect(() => {
   if (!currentTail || currentTail === lastTailMessageId) return
 
   if (skipNextTailChange) {
+    // First page of history just arrived: open on the newest message unless
+    // the user had scrolled away the last time they were here.
     skipNextTailChange = false
     lastTailMessageId = currentTail
+    if (pinnedToBottom) void tick().then(scrollToBottom)
     return
   }
 
@@ -1609,34 +1871,59 @@ onMount(() => {
     clearOperationStatusTimer()
     clearMuteStatusRefreshTimer()
     clearHighlightResetTimer()
+    rowObserver?.disconnect()
+    composerKey = null
+    activeUpload = null
     unsubscribeLifecycle()
     unsubscribeEnvelopes()
   }
 })
 </script>
 
-{#if mode === 'admin'}
-  {#if canShowAdminPanel}
-    <AdminPanel />
-  {:else}
-    <section class="p-6">
-      <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-        Admin access is only available to the instance administrator.
-      </p>
-    </section>
-  {/if}
-{:else if mode === 'settings'}
-  <ProfileSettingsView />
+{#if mode === 'admin' || mode === 'settings'}
+  <div class="h-full overflow-y-auto px-4 py-10 md:px-10">
+    <div class="mx-auto max-w-[740px]">
+      {#if mode === 'settings'}
+        <ProfileSettingsView />
+      {:else if canShowAdminPanel}
+        <AdminPanel />
+      {:else}
+        <p class="notice notice-error">
+          Admin access is only available to the instance administrator.
+        </p>
+      {/if}
+    </div>
+  </div>
 {:else}
-  <section class="flex h-full flex-col gap-4 p-4 md:p-6">
-    <header class="space-y-1">
-      <h1 class="text-2xl font-semibold tracking-tight">Messages</h1>
-      <p class="text-sm text-muted-foreground">{detailText}</p>
-    </header>
+  <section class="flex h-full min-h-0 flex-col">
+    {#if shouldShowRecoveryNudge}
+      <div
+        class="flex min-h-9 shrink-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-primary px-3 py-1 text-sm font-medium text-white"
+        role="status"
+      >
+        <span>Add a recovery email to protect this identity.</span>
+        <button
+          type="button"
+          class="h-6 rounded-md border border-white/80 px-2 text-sm hover:bg-white hover:text-primary"
+          onclick={() => void handleOpenSettings()}
+        >
+          Set up recovery email
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-6 items-center justify-center rounded-md hover:bg-white/20"
+          aria-label="Not now"
+          title="Not now"
+          onclick={() => void handleDismissRecoveryNudge()}
+        >
+          <Icon name="close" class="size-4.5" />
+        </button>
+      </div>
+    {/if}
 
     {#if connectionStatusMessage}
       <p
-        class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+        class="shrink-0 bg-warning px-3 py-1.5 text-center text-sm font-medium text-black"
         data-testid="connection-status"
         aria-live="polite"
       >
@@ -1646,7 +1933,7 @@ onMount(() => {
 
     {#if voiceStatusMessage}
       <p
-        class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        class="shrink-0 bg-destructive px-3 py-1.5 text-center text-sm font-medium text-white"
         data-testid="voice-connection-status"
         aria-live={voiceConnectionState === 'failed' ? 'assertive' : 'polite'}
       >
@@ -1654,118 +1941,139 @@ onMount(() => {
       </p>
     {/if}
 
-    {#if shouldShowRecoveryNudge}
-      <section class="rounded-md border border-border bg-muted p-4">
-        <p class="text-sm font-medium text-foreground">
-          Add a recovery email to protect this identity.
+    {#if !isConversationMode}
+      <div
+        class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
+        data-testid="home-empty-state"
+      >
+        <Icon name="chatGroup" class="size-16 text-white/15" />
+        <h2 class="text-xl font-bold text-heading">Pick up a conversation</h2>
+        <p class="max-w-sm text-base text-muted-foreground">
+          Choose a direct message on the left, or open one of your guilds.
+          Press <kbd class="rounded-sm bg-well px-1.5 font-sans text-sm">Ctrl K</kbd>
+          to jump anywhere.
         </p>
-        <p class="mt-1 text-sm text-muted-foreground">
-          Optional, and only shown after your first successful session.
-        </p>
-        <div class="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            class="inline-flex items-center justify-center rounded-md bg-fire px-3 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
-            onclick={() => void handleOpenSettings()}
-          >
-            Set up recovery email
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center justify-center rounded-md bg-background px-3 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
-            onclick={() => void handleDismissRecoveryNudge()}
-          >
-            Not now
-          </button>
-        </div>
-      </section>
-    {/if}
-
-    <section
-      class="relative min-h-0 flex-1 rounded-md border border-border bg-card p-4"
-      ondragenter={handleTimelineDragEnter}
-      ondragover={handleTimelineDragOver}
-      ondragleave={handleTimelineDragLeave}
-      ondrop={handleTimelineDrop}
-      aria-label={isChannelMode ? 'Channel timeline' : 'Direct message timeline'}
-    >
-      <h2 class="text-sm font-medium text-foreground">
-        {isChannelMode ? 'Channel Timeline' : 'Direct Message Timeline'}
-      </h2>
-      <div class="mt-3 min-h-0 flex-1" data-testid="channel-timeline">
+      </div>
+    {:else}
+      <div
+        class="relative min-h-0 flex-1"
+        ondragenter={handleTimelineDragEnter}
+        ondragover={handleTimelineDragOver}
+        ondragleave={handleTimelineDragLeave}
+        ondrop={handleTimelineDrop}
+        role="region"
+        aria-label={isChannelMode ? 'Channel timeline' : 'Direct message timeline'}
+        data-testid="channel-timeline"
+      >
         <div
-          class="h-full overflow-y-auto rounded-md border border-border/40 bg-background/20 px-2 py-2"
+          class="relative h-full overflow-y-auto"
           bind:this={timelineViewport}
+          {@attach observeViewport}
           onscroll={handleTimelineScroll}
           role="log"
           aria-live="polite"
           aria-relevant="additions text"
           data-testid="channel-timeline-scroll"
         >
-          {#if channelHistory.loadingHistory}
-            <div class="space-y-2 pb-2" data-testid="history-loading-skeletons">
-              {#each Array.from({ length: HISTORY_SKELETON_COUNT }) as _, index (`skeleton-${index}`)}
-                <div class="flex animate-pulse gap-3 rounded-md px-2 py-1">
-                  <span class="h-8 w-8 shrink-0 rounded-full bg-muted"></span>
-                  <span class="min-w-0 flex-1 space-y-1 pt-1">
-                    <span class="block h-3 w-24 rounded bg-muted"></span>
-                    <span class="block h-3 w-4/5 rounded bg-muted"></span>
-                  </span>
-                </div>
-              {/each}
-            </div>
-          {/if}
-
-          {#if timelineMessages.length === 0 && !channelHistory.loadingHistory}
-            <p
-              class="rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground"
-              data-testid="message-empty-state"
-            >
-              {emptyStateCopy}
-            </p>
-          {:else if timelineMessages.length > 0}
-            <div class="relative" style={`height: ${virtualRows.totalHeight}px;`}>
-              {#each visibleRows as row (row.id)}
-                <div
-                  class={`absolute inset-x-0 rounded-md transition-colors ${
-                    highlightedMessageId === row.message.id
-                      ? 'bg-fire/10 ring-1 ring-fire/40'
-                      : ''
-                  }`}
-                  style={`top: ${row.top}px; height: ${row.height}px;`}
-                  data-testid={`message-window-row-${row.message.id}`}
+          <div class="flex min-h-full flex-col justify-end pb-4">
+            {#if channelHistory.loadingHistory}
+              <div
+                class="space-y-5 px-4 py-4 motion-safe:animate-pulse"
+                data-testid="history-loading-skeletons"
+              >
+                {#each Array.from({ length: HISTORY_SKELETON_COUNT }) as _, index (`skeleton-${index}`)}
+                  <div class="flex gap-4">
+                    <span class="size-10 shrink-0 rounded-full bg-white/8"></span>
+                    <span class="min-w-0 flex-1 space-y-2 pt-1">
+                      <span class="block h-4 w-28 rounded-full bg-white/10"></span>
+                      <span class="block h-4 w-3/5 rounded-full bg-white/6"></span>
+                    </span>
+                  </div>
+                {/each}
+              </div>
+            {:else if !channelHistory.hasMoreHistory}
+              <div class="px-4 pt-6 pb-2">
+                <span
+                  class="mb-2 inline-flex size-[68px] items-center justify-center rounded-full bg-white/10 text-heading"
                 >
-                  <MessageBubble
-                    message={row.message}
-                    compact={row.compact}
-                    currentUserId={currentSessionUser?.id ?? null}
-                    hasManageMessagesPermission={canModerateMessages}
-                    onEditRequest={startEditingMessage}
-                    onDeleteRequest={requestDeleteMessage}
-                    onReportRequest={requestMessageReport}
-                    onReactRequest={handleReactionRequest}
-                  />
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      </div>
+                  <Icon name={introIcon} class="size-11" />
+                </span>
+                <h2 class="text-3xl font-bold break-words text-heading">
+                  {introTitle}
+                </h2>
+                <p
+                  class="mt-1 text-base text-muted-foreground"
+                  data-testid={timelineMessages.length === 0
+                    ? 'message-empty-state'
+                    : undefined}
+                >
+                  {introCopy}
+                </p>
+              </div>
+            {/if}
 
-      {#if dragActive}
-        <div
-          class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-md border-2 border-dashed border-fire bg-fire/10 text-sm font-medium text-fire-foreground"
-          data-testid="message-attachment-drag-overlay"
-        >
-          Drop file to attach
+            {#if timelineMessages.length > 0}
+              <div
+                class="relative shrink-0"
+                style:height={`${virtualRows.totalHeight}px`}
+                bind:this={timelineRows}
+              >
+                {#each visibleRows as row (row.id)}
+                  <div
+                    class={`absolute inset-x-0 ${row.compact || row.message.isSystem ? '' : 'pt-[17px]'}`}
+                    style:top={`${row.top}px`}
+                    data-row-id={row.id}
+                    data-testid={`message-window-row-${row.message.id}`}
+                    {@attach observeRow}
+                  >
+                    {#if row.dayLabel}
+                      <div
+                        class="mx-4 mb-4 flex items-center gap-1 text-xs font-semibold text-muted-foreground"
+                        role="separator"
+                      >
+                        <span class="h-px flex-1 bg-white/10"></span>
+                        <span class="px-1">{row.dayLabel}</span>
+                        <span class="h-px flex-1 bg-white/10"></span>
+                      </div>
+                    {/if}
+                    <div
+                      class={`transition-colors duration-500 ${
+                        highlightedMessageId === row.message.id
+                          ? 'bg-primary/20 shadow-[inset_2px_0_0_var(--primary)]'
+                          : ''
+                      }`}
+                    >
+                      <MessageBubble
+                        message={row.message}
+                        compact={row.compact}
+                        currentUserId={currentSessionUser?.id ?? null}
+                        hasManageMessagesPermission={canModerateMessages}
+                        onEditRequest={startEditingMessage}
+                        onDeleteRequest={requestDeleteMessage}
+                        onReportRequest={requestMessageReport}
+                        onReactRequest={handleReactionRequest}
+                      />
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
         </div>
-      {/if}
 
-      {#if isConversationMode && showJumpToPresent}
-        <div class="mt-2 flex justify-end">
+        {#if dragActive}
+          <div
+            class="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-white/70 bg-primary/90 text-lg font-bold text-white"
+            data-testid="message-attachment-drag-overlay"
+          >
+            Drop file to attach
+          </div>
+        {/if}
+
+        {#if showJumpToPresent}
           <button
             type="button"
-            class="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+            class="absolute inset-x-4 bottom-0 z-10 flex h-8 items-center justify-between rounded-t-lg bg-raised px-4 text-sm font-medium text-foreground shadow-lg hover:text-heading"
             onclick={jumpToPresent}
             data-testid="jump-to-present"
           >
@@ -1774,281 +2082,294 @@ onMount(() => {
             {:else}
               Jump to present
             {/if}
+            <Icon name="arrowDown" class="size-4" />
           </button>
+        {/if}
+      </div>
+
+      {#if showVoicePanel}
+        <div class="mx-2 mb-2 max-h-[40%] shrink-0 overflow-y-auto">
+          <VoicePanel
+            channelName={channelName}
+            participants={activeVoiceParticipants}
+            canModerateVoiceParticipants={canModerateVoiceParticipants}
+            onParticipantVolumeChange={(participantUserId, volumePercent) => {
+              voiceState.setParticipantVolume(participantUserId, volumePercent)
+            }}
+            onKickFromVoice={(participantUserId) => {
+              const participant = activeVoiceParticipants.find(
+                (entry) => entry.userId === participantUserId,
+              )
+              if (!participant) return
+              openVoiceKickDialog(participant)
+            }}
+          />
         </div>
       {/if}
-    </section>
 
-    {#if showVoiceBar}
-      <VoiceBar
-        guildName={activeGuild}
-        channelName={activeChannel}
-        connectionState={voiceConnectionState}
-        isMuted={voiceState.isMuted}
-        isDeafened={voiceState.isDeafened}
-        isParticipantsOpen={participantsOpen}
-        onToggleParticipants={() => {
-          participantsOpen = !participantsOpen
-        }}
-        onToggleMute={() => voiceState.toggleMute()}
-        onToggleDeafen={() => voiceState.toggleDeafen()}
-        onDisconnect={() => voiceState.disconnect()}
-      />
-    {/if}
+      {#if showVoiceBar}
+        <div class="mx-2 mb-2 shrink-0">
+          <VoiceBar
+            guildName={activeGuildRecord?.name ?? activeGuild}
+            channelName={channelName}
+            connectionState={voiceConnectionState}
+            isMuted={voiceState.isMuted}
+            isDeafened={voiceState.isDeafened}
+            isParticipantsOpen={participantsOpen}
+            onToggleParticipants={() => {
+              participantsOpen = !participantsOpen
+            }}
+            onToggleMute={() => voiceState.toggleMute()}
+            onToggleDeafen={() => voiceState.toggleDeafen()}
+            onDisconnect={() => voiceState.disconnect()}
+          />
+        </div>
+      {/if}
 
-    {#if showVoicePanel}
-      <VoicePanel
-        channelName={activeChannel}
-        participants={activeVoiceParticipants}
-        canModerateVoiceParticipants={canModerateVoiceParticipants}
-        onParticipantVolumeChange={(participantUserId, volumePercent) => {
-          voiceState.setParticipantVolume(participantUserId, volumePercent)
-        }}
-        onKickFromVoice={(participantUserId) => {
-          const participant = activeVoiceParticipants.find(
-            (entry) => entry.userId === participantUserId,
-          )
-          if (!participant) return
-          openVoiceKickDialog(participant)
-        }}
-      />
-    {/if}
+      <div class="shrink-0 px-2 pb-2">
+        <div class="flex h-5 items-center justify-between gap-4 px-2 text-xs">
+          {#if isChannelMode && typingIndicatorText}
+            <p
+              class="truncate font-medium text-foreground"
+              aria-live="polite"
+              data-testid="typing-indicator"
+            >
+              {typingIndicatorText}
+            </p>
+          {/if}
+          {#if operationStatusText}
+            <p
+              class={`ml-auto truncate ${operationStatusTone === 'error' ? 'text-danger' : 'text-muted-foreground'}`}
+              aria-live={operationStatusTone === 'error' ? 'assertive' : 'polite'}
+              data-testid="composer-operation-status"
+            >
+              {operationStatusText}
+            </p>
+          {/if}
+        </div>
 
-    {#if isConversationMode}
-      <section class="rounded-md border border-border bg-card p-4">
-        <label
-          for="message-composer"
-          class="mb-2 block text-sm font-medium text-foreground"
-        >
-          Message
-        </label>
         {#if isChannelMode && muteStatusMessage}
           <p
-            class="mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+            class="notice notice-error mb-2"
             data-testid="mute-status-banner"
           >
             {muteStatusMessage}
           </p>
         {/if}
-        {#if isChannelMode}
-          <input
-            type="file"
-            class="hidden"
-            bind:this={attachmentInput}
-            onchange={handleAttachmentInputChange}
-            data-testid="message-attachment-input"
-          />
-          {#if selectedAttachment}
+
+        <div class="rounded-lg border bg-raised">
+          {#if composerEdit}
             <div
-              class="mb-2 flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1.5 text-xs text-foreground"
-              data-testid="attachment-preview-chip"
+              class="flex h-8 items-center justify-between border-b px-4 text-xs text-muted-foreground"
             >
-              <span class="truncate">{selectedAttachment.name}</span>
-              <span class="shrink-0 text-muted-foreground">
-                {formatFileSize(selectedAttachment.size)}
-              </span>
+              <span>Editing message · Enter to save · Escape to cancel</span>
               <button
                 type="button"
-                class="ml-auto rounded px-2 py-0.5 text-xs text-foreground hover:bg-background/70"
-                onclick={() => clearSelectedAttachment()}
-                disabled={attachmentUploadInFlight}
-                data-testid="attachment-preview-remove"
+                class="font-medium text-link hover:underline"
+                onclick={cancelComposerEdit}
               >
-                Remove
+                Cancel
               </button>
             </div>
           {/if}
-          {#if attachmentError}
-            <p
-              class="mb-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
-              data-testid="attachment-error"
-            >
-              {attachmentError}
-            </p>
-          {/if}
-          {#if attachmentUploadInFlight && attachmentUploadProgress !== null}
-            <div class="mb-2" data-testid="attachment-upload-progress">
-              <div class="h-1.5 w-full rounded bg-muted">
-                <div
-                  class="h-full rounded bg-fire transition-all"
-                  style={`width: ${Math.max(0, Math.min(100, attachmentUploadProgress))}%`}
-                ></div>
-              </div>
-              <p class="mt-1 text-xs text-muted-foreground">
-                Uploading {Math.round(attachmentUploadProgress)}%
-              </p>
-            </div>
-          {/if}
-        {/if}
-        {#if hasComposerSelection}
-          <div
-            class="mb-2 flex flex-wrap items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1"
-            data-testid="message-markdown-toolbar"
-          >
-            <button
-              type="button"
-              class="rounded px-2 py-1 text-xs text-foreground hover:bg-muted"
-              onmousedown={(event) => event.preventDefault()}
-              onclick={formatSelectionBold}
-              data-testid="message-format-bold"
-            >
-              Bold
-            </button>
-            <button
-              type="button"
-              class="rounded px-2 py-1 text-xs text-foreground hover:bg-muted"
-              onmousedown={(event) => event.preventDefault()}
-              onclick={formatSelectionItalic}
-              data-testid="message-format-italic"
-            >
-              Italic
-            </button>
-            <button
-              type="button"
-              class="rounded px-2 py-1 text-xs text-foreground hover:bg-muted"
-              onmousedown={(event) => event.preventDefault()}
-              onclick={formatSelectionCode}
-              data-testid="message-format-code"
-            >
-              Code
-            </button>
-          </div>
-        {/if}
-        <div class="flex items-end gap-2">
           {#if isChannelMode}
-            <button
-              type="button"
-              class="inline-flex h-[44px] shrink-0 items-center justify-center rounded-md border border-border bg-background px-3 text-lg text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
-              onclick={openAttachmentPicker}
-              disabled={!canAttachFiles || attachmentUploadInFlight}
-              title={isMuted && muteStatusMessage
-                ? muteStatusMessage
-                : canAttachFiles
-                  ? 'Attach file'
-                  : PERMISSION_DENIED_MESSAGE}
-              aria-label="Attach file"
-              data-testid="message-attachment-button"
-            >
-              📎
-            </button>
-          {/if}
-          <textarea
-            id="message-composer"
-            data-testid="message-composer-input"
-            class="min-h-[44px] w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            placeholder={isChannelMode && isMuted
-              ? 'You are muted in this channel'
-              : isChannelMode
-                ? `Message #${activeChannel}`
-                : 'Message'}
-            bind:this={composerInput}
-            bind:value={composerValue}
-            onkeydown={handleComposerKeydown}
-            oninput={handleComposerInput}
-            onfocus={handleComposerSelectionEvent}
-            onclick={handleComposerSelectionEvent}
-            onkeyup={handleComposerSelectionEvent}
-            onselect={handleComposerSelectionEvent}
-            disabled={isChannelMode && (attachmentUploadInFlight || isMuted)}
-          ></textarea>
-          <button
-            type="button"
-            class="inline-flex h-[44px] items-center justify-center rounded-md bg-fire px-4 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            onclick={() => void sendComposerMessage()}
-            disabled={!canSubmitComposer}
-            data-testid="message-composer-submit"
-          >
-            {composerEdit ? 'Save' : 'Send'}
-          </button>
-        </div>
-        {#if isChannelMode && typingIndicatorText}
-          <p
-            class="mt-2 text-xs text-muted-foreground"
-            aria-live="polite"
-            data-testid="typing-indicator"
-          >
-            {typingIndicatorText}
-          </p>
-        {/if}
-        {#if operationStatusText}
-          <p
-            class={`mt-2 text-xs ${operationStatusTone === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}
-            aria-live={operationStatusTone === 'error' ? 'assertive' : 'polite'}
-            data-testid="composer-operation-status"
-          >
-            {operationStatusText}
-          </p>
-        {/if}
-        <p class="mt-2 text-xs text-muted-foreground">
-          {#if composerEdit}
-            Editing message · Enter to save · Escape to cancel
-          {:else}
-            {#if isChannelMode}
-              Enter to send · Shift+Enter for newline · Ctrl+B/Ctrl+I/Ctrl+E format selected text · Up to edit latest own message · Drag/drop or paperclip to attach files
-            {:else}
-              Enter to send · Shift+Enter for newline · Ctrl+B/Ctrl+I/Ctrl+E format selected text
+            <input
+              type="file"
+              class="hidden"
+              bind:this={attachmentInput}
+              onchange={handleAttachmentInputChange}
+              data-testid="message-attachment-input"
+            />
+            {#if selectedAttachment}
+              <div
+                class="m-2 flex max-w-sm items-center gap-3 rounded-lg border bg-popover p-3 text-sm"
+                data-testid="attachment-preview-chip"
+              >
+                <Icon name="file" class="size-8 text-mention" />
+                <span class="min-w-0 flex-1 leading-tight">
+                  <span class="block truncate">{selectedAttachment.name}</span>
+                  <span class="text-xs text-muted-foreground">
+                    {formatFileSize(selectedAttachment.size)}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  class="icon-btn hover:text-danger"
+                  onclick={() => clearSelectedAttachment()}
+                  disabled={attachmentUploadInFlight}
+                  aria-label="Remove attachment"
+                  title="Remove attachment"
+                  data-testid="attachment-preview-remove"
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
+            {/if}
+            {#if attachmentError}
+              <p
+                class="notice notice-error m-2"
+                data-testid="attachment-error"
+              >
+                {attachmentError}
+              </p>
+            {/if}
+            {#if attachmentUploadInFlight && attachmentUploadProgress !== null}
+              <div class="m-2" data-testid="attachment-upload-progress">
+                <div class="h-1.5 w-full overflow-hidden rounded-full bg-well">
+                  <div
+                    class="h-full rounded-full bg-primary transition-[width]"
+                    style:width={`${Math.max(0, Math.min(100, attachmentUploadProgress))}%`}
+                  ></div>
+                </div>
+                <p class="mt-1 text-xs text-muted-foreground">
+                  Uploading {Math.round(attachmentUploadProgress)}%
+                </p>
+              </div>
             {/if}
           {/if}
-        </p>
-      </section>
+
+          <div class="relative flex items-start px-2">
+            {#if hasComposerSelection}
+              <div
+                class="absolute -top-9 left-12 z-10 flex rounded-lg border bg-popover p-0.5 shadow-lg"
+                role="toolbar"
+                aria-label="Text formatting"
+                data-testid="message-markdown-toolbar"
+              >
+                <button
+                  type="button"
+                  class="icon-btn"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={formatSelectionBold}
+                  aria-label="Bold"
+                  title="Bold (Ctrl+B)"
+                  data-testid="message-format-bold"
+                >
+                  <Icon name="bold" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={formatSelectionItalic}
+                  aria-label="Italic"
+                  title="Italic (Ctrl+I)"
+                  data-testid="message-format-italic"
+                >
+                  <Icon name="italic" />
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  onmousedown={(event) => event.preventDefault()}
+                  onclick={formatSelectionCode}
+                  aria-label="Code"
+                  title="Code (Ctrl+E)"
+                  data-testid="message-format-code"
+                >
+                  <Icon name="code" />
+                </button>
+              </div>
+            {/if}
+            {#if isChannelMode}
+              <button
+                type="button"
+                class="icon-btn my-3 mr-2"
+                onclick={openAttachmentPicker}
+                disabled={!canAttachFiles || attachmentUploadInFlight}
+                title={isMuted && muteStatusMessage
+                  ? muteStatusMessage
+                  : canAttachFiles
+                    ? 'Attach a file'
+                    : PERMISSION_DENIED_MESSAGE}
+                aria-label="Attach file"
+                data-testid="message-attachment-button"
+              >
+                <Icon name="plusCircle" class="size-6" />
+              </button>
+            {/if}
+            <textarea
+              id="message-composer"
+              rows="1"
+              data-testid="message-composer-input"
+              class="max-h-[40dvh] min-h-[54px] w-full resize-none bg-transparent px-1 py-4 text-base/[22px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none disabled:cursor-not-allowed"
+              aria-label={isChannelMode ? `Message #${channelName}` : 'Message'}
+              placeholder={composerPlaceholder}
+              bind:this={composerInput}
+              bind:value={composerValue}
+              onkeydown={handleComposerKeydown}
+              oninput={handleComposerInput}
+              onfocus={handleComposerSelectionEvent}
+              onclick={handleComposerSelectionEvent}
+              onkeyup={handleComposerSelectionEvent}
+              onselect={handleComposerSelectionEvent}
+              disabled={isChannelMode && (attachmentUploadInFlight || isMuted)}
+            ></textarea>
+            <button
+              type="button"
+              class="icon-btn my-3 ml-1 enabled:text-link"
+              onclick={() => void sendComposerMessage()}
+              disabled={!canSubmitComposer}
+              aria-label={composerEdit ? 'Save' : 'Send'}
+              title={composerEdit ? 'Save' : 'Send'}
+              data-testid="message-composer-submit"
+            >
+              <Icon name="send" />
+            </button>
+          </div>
+        </div>
+      </div>
     {/if}
   </section>
 {/if}
 
 {#if voiceKickDialogParticipant}
-  <div class="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-    <div
-      class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-lg"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Kick ${voiceKickDialogParticipant.displayName ?? voiceKickDialogParticipant.username} from voice`}
-      data-testid="voice-kick-dialog"
-    >
-      <h3 class="text-base font-semibold text-foreground">
-        Kick {voiceKickDialogParticipant.displayName ?? voiceKickDialogParticipant.username}
-      </h3>
-      <p class="mt-2 text-sm text-muted-foreground">
-        Provide a reason before disconnecting this user from the voice channel.
+  {const kickName = $derived(
+    voiceKickDialogParticipant.displayName ??
+      voiceKickDialogParticipant.username,
+  )}
+  <Modal
+    title={`Kick ${kickName}`}
+    label={`Kick ${kickName} from voice`}
+    description="Provide a reason before disconnecting this user from the voice channel."
+    testid="voice-kick-dialog"
+    onclose={closeVoiceKickDialog}
+  >
+    <label class="block space-y-1.5">
+      <span class="text-sm font-medium">Reason</span>
+      <textarea
+        class="field min-h-24"
+        bind:value={voiceKickReason}
+        data-testid="voice-kick-reason-input"
+        maxlength={MAX_MODERATION_REASON_CHARS}
+        placeholder="Required moderation reason"
+      ></textarea>
+    </label>
+    {#if voiceKickError}
+      <p class="mt-2 text-sm text-danger" data-testid="voice-kick-error">
+        {voiceKickError}
       </p>
-      {#if voiceKickError}
-        <p
-          class="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
-          data-testid="voice-kick-error"
-        >
-          {voiceKickError}
-        </p>
-      {/if}
-      <label class="mt-3 block space-y-1 text-xs text-muted-foreground">
-        <span class="font-medium text-foreground">Reason</span>
-        <textarea
-          class="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          bind:value={voiceKickReason}
-          data-testid="voice-kick-reason-input"
-          maxlength={MAX_MODERATION_REASON_CHARS}
-          placeholder="Required moderation reason"
-        ></textarea>
-      </label>
-      <div class="mt-4 flex justify-end gap-2">
-        <button
-          type="button"
-          class="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-          onclick={closeVoiceKickDialog}
-          disabled={voiceKickSubmitting}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-          onclick={() => void submitVoiceKick()}
-          disabled={voiceKickSubmitting}
-          data-testid="voice-kick-submit-button"
-        >
-          {voiceKickSubmitting ? 'Kicking...' : 'Kick from voice'}
-        </button>
-      </div>
-    </div>
-  </div>
+    {/if}
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeVoiceKickDialog}
+        disabled={voiceKickSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void submitVoiceKick()}
+        disabled={voiceKickSubmitting}
+        data-testid="voice-kick-submit-button"
+      >
+        {voiceKickSubmitting ? 'Kicking...' : 'Kick from voice'}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}
 
 <ReportDialog
@@ -2067,62 +2388,67 @@ onMount(() => {
 />
 
 {#if pendingDeleteMessage}
-  <div class="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-    <div
-      class="w-full max-w-md rounded-md border border-border bg-card p-4 shadow-lg"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Delete message"
+  <Modal
+    title="Delete message"
+    description={pendingDeleteRequiresReason
+      ? 'Provide a moderation reason before deleting this message for everyone in the channel.'
+      : 'This message will be removed for everyone in this channel.'}
+    onclose={closeDeleteDialog}
+  >
+    <blockquote
+      class="max-h-40 overflow-y-auto rounded-lg border bg-background px-3 py-2 text-sm"
     >
-      <h3 class="text-base font-semibold text-foreground">Delete message</h3>
-      <p class="mt-2 text-sm text-muted-foreground">
-        {#if pendingDeleteRequiresReason}
-          Provide a moderation reason before deleting this message for everyone in the channel.
-        {:else}
-          This message will be removed for everyone in this channel.
-        {/if}
+      <span
+        class="block font-medium"
+        style:color={pendingDeleteMessage.authorRoleColor}
+      >
+        {pendingDeleteMessage.authorDisplayName}
+      </span>
+      {#if pendingDeleteMessage.content}
+        <span class="message-markdown">
+          {@html renderMessageMarkdown(pendingDeleteMessage.content)}
+        </span>
+      {:else}
+        Attachment
+      {/if}
+    </blockquote>
+    {#if pendingDeleteRequiresReason}
+      <label class="mt-4 block space-y-1.5">
+        <span class="text-sm font-medium">Reason</span>
+        <textarea
+          class="field min-h-24"
+          bind:value={deleteReason}
+          data-testid="message-delete-reason-input"
+          maxlength={MAX_MODERATION_REASON_CHARS}
+          placeholder="Required moderation reason"
+          oninput={() => {
+            if (deleteError) deleteError = null
+          }}
+        ></textarea>
+      </label>
+    {/if}
+    {#if deleteError}
+      <p class="mt-2 text-sm text-danger" data-testid="message-delete-error">
+        {deleteError}
       </p>
-      {#if pendingDeleteRequiresReason}
-        <label class="mt-3 block space-y-1 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">Reason</span>
-          <textarea
-            class="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            bind:value={deleteReason}
-            data-testid="message-delete-reason-input"
-            maxlength={MAX_MODERATION_REASON_CHARS}
-            placeholder="Required moderation reason"
-            oninput={() => {
-              if (deleteError) deleteError = null
-            }}
-          ></textarea>
-        </label>
-      {/if}
-      {#if deleteError}
-        <p
-          class="mt-3 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
-          data-testid="message-delete-error"
-        >
-          {deleteError}
-        </p>
-      {/if}
-      <div class="mt-4 flex justify-end gap-2">
-        <button
-          type="button"
-          class="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
-          onclick={closeDeleteDialog}
-          disabled={deleteSubmitting}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90"
-          onclick={() => void confirmDeleteMessage()}
-          disabled={deleteSubmitting}
-        >
-          {deleteSubmitting ? 'Deleting...' : 'Delete message'}
-        </button>
-      </div>
-    </div>
-  </div>
+    {/if}
+    {#snippet footer()}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        onclick={closeDeleteDialog}
+        disabled={deleteSubmitting}
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger"
+        onclick={() => void confirmDeleteMessage()}
+        disabled={deleteSubmitting}
+      >
+        {deleteSubmitting ? 'Deleting...' : 'Delete message'}
+      </button>
+    {/snippet}
+  </Modal>
 {/if}

@@ -105,7 +105,6 @@ describe('GuildRail', () => {
     const { getByLabelText, findByText } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: null,
       mode: 'channel',
     })
 
@@ -121,7 +120,6 @@ describe('GuildRail', () => {
     const { getByLabelText, getByRole } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: null,
       mode: 'channel',
     })
 
@@ -146,7 +144,6 @@ describe('GuildRail', () => {
     const { getByRole, getByTestId } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: null,
       mode: 'channel',
     })
 
@@ -167,7 +164,6 @@ describe('GuildRail', () => {
     const { getByRole } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: null,
       mode: 'channel',
     })
 
@@ -182,7 +178,6 @@ describe('GuildRail', () => {
     const { getByRole } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: null,
       mode: 'channel',
     })
 
@@ -206,32 +201,18 @@ describe('GuildRail', () => {
     ])
   })
 
-  it('renders DM list and unread badge when home mode is active', () => {
+  it('marks home as current and shows the unread badge outside guilds', () => {
     dmState.hasUnreadActivity.mockReturnValue(true)
-    dmState.conversations = [
-      {
-        dmSlug: 'dm-1',
-        participant: {
-          userId: 'user-2',
-          username: 'bob',
-          displayName: 'Bob',
-          avatarColor: '#22aa88',
-        },
-        createdAt: '2026-02-28T00:00:00Z',
-        updatedAt: '2026-02-28T00:00:10Z',
-        lastMessagePreview: 'Hello',
-        lastMessageAt: '2026-02-28T00:00:10Z',
-        hasUnreadActivity: true,
-      },
-    ]
     const { getByTestId } = render(GuildRail, {
       activeGuild: 'lobby',
       activeChannel: 'general',
-      activeDm: 'dm-1',
       mode: 'home',
     })
 
     expect(getByTestId('home-dm-unread-badge')).toBeInTheDocument()
-    expect(getByTestId('dm-list')).toBeInTheDocument()
+    expect(getByTestId('guild-rail-home')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
   })
 })

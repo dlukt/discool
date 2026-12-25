@@ -147,7 +147,7 @@ $effect(() => {
 })
 </script>
 
-<section class="flex h-full min-h-0 flex-col bg-card p-4" data-testid="mod-log-panel">
+<section class="flex min-h-0 flex-1 flex-col p-3" data-testid="mod-log-panel">
   <div class="mb-3 flex items-center justify-between gap-2">
     <h3 class="text-sm font-semibold text-foreground">Moderation log</h3>
     <span class="text-xs text-muted-foreground" data-testid="mod-log-entry-count">
@@ -159,7 +159,7 @@ $effect(() => {
     <label class="space-y-1 text-xs text-muted-foreground">
       <span>Action</span>
       <select
-        class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+        class="field field-sm"
         bind:value={actionFilter}
         data-testid="mod-log-filter-select"
       >
@@ -171,7 +171,7 @@ $effect(() => {
     <label class="space-y-1 text-xs text-muted-foreground">
       <span>Sort</span>
       <select
-        class="w-full rounded-md border border-input bg-background px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+        class="field field-sm"
         bind:value={order}
         data-testid="mod-log-order-select"
       >
@@ -183,7 +183,7 @@ $effect(() => {
 
   {#if errorMessage}
     <p
-      class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs text-destructive"
+      class="notice notice-error mb-3"
       role="alert"
       data-testid="mod-log-error"
     >
@@ -206,11 +206,12 @@ $effect(() => {
       onscroll={handleScroll}
       data-testid="mod-log-scroll"
     >
-      <div class="relative" style={`height: ${totalHeight}px;`}>
+      <div class="relative" style:height={`${totalHeight}px`}>
         {#each visibleRows as row (row.entry.id)}
           <div
             class="absolute inset-x-0 px-0.5"
-            style={`top: ${row.top}px; height: ${LOG_ROW_HEIGHT}px;`}
+            style:top={`${row.top}px`}
+              style:height={`${LOG_ROW_HEIGHT}px`}
           >
             <ModLogEntry entry={row.entry} />
           </div>

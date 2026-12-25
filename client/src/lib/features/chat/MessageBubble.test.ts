@@ -101,14 +101,22 @@ describe('MessageBubble', () => {
     )
   })
 
-  it('keeps edit/delete disabled for non-owner messages and allows reporting', () => {
-    const { getByRole } = render(MessageBubble, {
+  it('offers report but not edit/delete on messages by others', () => {
+    const { getByRole, queryByRole } = render(MessageBubble, {
       message: makeMessage(),
       currentUserId: 'user-2',
     })
 
-    expect(getByRole('button', { name: 'Edit message' })).toBeDisabled()
-    expect(getByRole('button', { name: 'Delete message' })).toBeDisabled()
+    expect(
+      queryByRole('button', { name: 'Edit message' }),
+    ).not.toBeInTheDocument()
+    expect(
+      queryByRole('button', { name: 'Delete message' }),
+    ).not.toBeInTheDocument()
+    // Replies are not implemented, so nothing should pretend they are.
+    expect(
+      queryByRole('button', { name: 'Reply to message' }),
+    ).not.toBeInTheDocument()
     expect(getByRole('button', { name: 'Report message' })).toBeEnabled()
   })
 

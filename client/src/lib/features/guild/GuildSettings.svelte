@@ -1,7 +1,10 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+
 import { goto } from '@mateothegreat/svelte5-router'
 import { ApiError } from '$lib/api'
+import Modal from '$lib/components/Modal.svelte'
 import { toastState } from '$lib/feedback/toastStore.svelte'
 
 import { guildState } from './guildStore.svelte'
@@ -639,628 +642,538 @@ async function handleClose() {
 </script>
 
 {#if open}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
+  <Modal
+    title="Guild settings"
+    label="Guild settings"
+    size="lg"
+    closeLabel="Close guild settings"
+    onclose={() => void handleClose()}
   >
-    <div
-      class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Guild settings"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Guild settings</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={() => void handleClose()}
-          aria-label="Close guild settings"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if !guild}
-        <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Guild not found.
+    {#if !guild}
+      <p class="notice notice-error">
+        Guild not found.
+      </p>
+    {:else if !canEditGuild}
+      <p class="notice notice-error">
+        Only guild owners can edit guild settings.
+      </p>
+    {:else}
+      {#if statusMessage}
+        <p class="notice notice-success mb-4">
+          {statusMessage}
         </p>
-      {:else if !canEditGuild}
-        <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Only guild owners can edit guild settings.
-        </p>
-      {:else}
-        {#if statusMessage}
-          <p class="mb-4 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
-            {statusMessage}
-          </p>
-        {/if}
-        {#if errorMessage}
-          <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-            {errorMessage}
-          </p>
-        {/if}
-
-        <form class="space-y-4" onsubmit={handleSubmit} novalidate>
-          <div class="space-y-1">
-            <label for="guild-settings-name" class="text-sm font-medium">Guild name</label>
-            <input
-              id="guild-settings-name"
-              type="text"
-              class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-                nameError
-                  ? 'border-destructive focus:ring-destructive'
-                  : 'border-input focus:ring-ring'
-              }`}
-              bind:value={name}
-              onblur={onNameBlur}
-              maxlength={64}
-              required
-            />
-            {#if nameError}
-              <p class="text-sm text-destructive">{nameError}</p>
-            {/if}
-          </div>
-
-          <div class="space-y-1">
-            <label for="guild-settings-description" class="text-sm font-medium">Description</label>
-            <textarea
-              id="guild-settings-description"
-              class="h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-ring"
-              bind:value={description}
-              maxlength={512}
-            ></textarea>
-          </div>
-
-          <div class="space-y-1">
-            <label for="guild-settings-icon" class="text-sm font-medium">Guild icon (optional)</label>
-            <input
-              id="guild-settings-icon"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              class="block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-2 file:text-sm file:font-medium"
-              onchange={onIconChange}
-            />
-            {#if iconError}
-              <p class="text-sm text-destructive">{iconError}</p>
-            {/if}
-          </div>
-
-          <button
-            type="submit"
-            class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={saving}
-          >
-            {saving ? 'Saving...' : 'Save Guild'}
-          </button>
-        </form>
-
-        <section class="mt-6 border-t border-border pt-5" aria-labelledby="guild-roles-heading">
-          <div class="mb-3 flex items-center justify-between gap-2">
-            <div>
-              <h3 id="guild-roles-heading" class="text-base font-semibold">Roles</h3>
-              <p class="text-sm text-muted-foreground">
-                Owner role appears first, custom roles in hierarchy order, and @everyone remains last.
-              </p>
-            </div>
-            <button
-              type="button"
-              class="rounded-md bg-muted px-3 py-2 text-sm font-medium text-foreground hover:opacity-90"
-              onclick={openCreateRoleDialog}
-            >
-              Create role
-            </button>
-          </div>
-
-          {#if rolesStatusMessage}
-            <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
-              {rolesStatusMessage}
-            </p>
-          {/if}
-          {#if rolesErrorMessage}
-            <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-              {rolesErrorMessage}
-            </p>
-          {/if}
-
-          {#if roleList.length === 0}
-            <p class="rounded-md border border-border bg-background p-3 text-sm text-muted-foreground">
-              No roles available.
-            </p>
-          {:else}
-            <ul class="space-y-2">
-              {#each roleList as role (role.id)}
-                <li
-                  class={`flex items-center justify-between gap-3 rounded-md border p-3 ${
-                    role.isSystem
-                      ? 'border-fire/40 bg-fire/5'
-                      : 'border-border bg-background'
-                  }`}
-                  data-testid={`guild-role-item-${role.id}`}
-                  draggable={isRoleReorderable(role)}
-                  ondragstart={(event) => handleRoleDragStart(event, role)}
-                  ondragover={(event) => handleRoleDragOver(event, role)}
-                  ondrop={(event) => void handleRoleDrop(event, role)}
-                  ondragend={handleRoleDragEnd}
-                >
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                      <span
-                        class="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
-                        style={`background-color: ${role.color}`}
-                        aria-hidden="true"
-                      ></span>
-                      <p
-                        class="truncate text-sm font-medium text-foreground"
-                        data-testid="guild-role-name"
-                      >
-                        {role.name}
-                      </p>
-                    </div>
-                    <div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                      {#if role.isSystem}
-                        <span class="rounded bg-muted px-2 py-0.5">System role</span>
-                      {/if}
-                      {#if isFixedRole(role)}
-                        <span class="rounded bg-muted px-2 py-0.5">Fixed position</span>
-                      {:else}
-                        <span class="rounded bg-muted px-2 py-0.5">Drag to reorder</span>
-                      {/if}
-                      <span>Color: {role.color}</span>
-                    </div>
-                  </div>
-
-                  <div class="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      class="rounded-md bg-muted px-2 py-1 text-xs text-foreground hover:opacity-90"
-                      onclick={() => openPermissionsDialog(role)}
-                      aria-label={`Edit permissions for ${role.name}`}
-                    >
-                      Permissions
-                    </button>
-                    {#if role.canEdit}
-                      <button
-                        type="button"
-                        class="rounded-md bg-muted px-2 py-1 text-xs text-foreground hover:opacity-90"
-                        onclick={() => openEditRoleDialog(role)}
-                        aria-label={`Edit role ${role.name}`}
-                      >
-                        Edit
-                      </button>
-                    {/if}
-                    {#if role.canDelete}
-                      <button
-                        type="button"
-                        class="rounded-md bg-destructive px-2 py-1 text-xs font-medium text-destructive-foreground hover:opacity-90"
-                        onclick={() => openDeleteRoleDialog(role)}
-                        aria-label={`Delete role ${role.name}`}
-                      >
-                        Delete
-                      </button>
-                    {/if}
-                  </div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-
-        <section class="mt-6 border-t border-border pt-5" aria-labelledby="guild-ban-list-heading">
-          <div class="mb-3">
-            <h3 id="guild-ban-list-heading" class="text-base font-semibold">Ban list</h3>
-            <p class="text-sm text-muted-foreground">
-              Active guild bans can be reviewed here and revoked when needed.
-            </p>
-          </div>
-
-          {#if bansStatusMessage}
-            <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300">
-              {bansStatusMessage}
-            </p>
-          {/if}
-          {#if bansErrorMessage}
-            <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-              {bansErrorMessage}
-            </p>
-          {/if}
-
-          {#if bans.length === 0}
-            <p class="rounded-md border border-border bg-background p-3 text-sm text-muted-foreground">
-              No active bans.
-            </p>
-          {:else}
-            <ul class="space-y-2">
-              {#each bans as ban (ban.id)}
-                <li class="flex items-start justify-between gap-3 rounded-md border border-border bg-background p-3">
-                  <div class="min-w-0 space-y-1">
-                    <p class="text-sm font-medium text-foreground">
-                      {banTargetLabel(ban)} <span class="text-xs text-muted-foreground">(@{ban.targetUsername})</span>
-                    </p>
-                    <p class="text-xs text-muted-foreground">
-                      Reason: {ban.reason}
-                    </p>
-                    <p class="text-xs text-muted-foreground">
-                      Banned by {banActorLabel(ban)} on {formatBanTimestamp(ban.createdAt)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    class="rounded-md bg-destructive px-3 py-1 text-xs font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-                    onclick={() => void confirmUnban(ban)}
-                    disabled={unbanSubmittingBanId !== null}
-                    aria-label={`Unban user ${ban.targetUsername}`}
-                  >
-                    {#if unbanSubmittingBanId === ban.id}
-                      Unbanning...
-                    {:else}
-                      Unban
-                    {/if}
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
-
-        <section
-          class="mt-6 border-t border-border pt-5"
-          aria-labelledby="guild-danger-zone-heading"
-        >
-          <h3
-            id="guild-danger-zone-heading"
-            class="text-base font-semibold text-destructive"
-          >
-            Danger Zone
-          </h3>
-          <div
-            class="mt-3 flex flex-col gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <p class="text-sm font-medium text-foreground">Delete guild</p>
-              <p class="text-sm text-muted-foreground">
-                Permanently deletes this guild and all of its channels,
-                messages, roles, and members. This cannot be undone.
-              </p>
-            </div>
-            <button
-              type="button"
-              class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90"
-              onclick={openDeleteGuildDialog}
-            >
-              Delete guild
-            </button>
-          </div>
-        </section>
       {/if}
-    </div>
-  </div>
+      {#if errorMessage}
+        <p class="notice notice-error mb-4" role="alert">
+          {errorMessage}
+        </p>
+      {/if}
 
-  {#if createRoleDialogOpen}
-    <div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="presentation">
-      <div
-        class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Create role"
-      >
-        <header class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold">Create role</h3>
+      <form class="space-y-4" onsubmit={handleSubmit} novalidate>
+        <div class="space-y-1">
+          <label for="guild-settings-name" class="text-sm font-medium">Guild name</label>
+          <input
+            id="guild-settings-name"
+            type="text"
+            class={`field ${nameError ? 'field-invalid' : ''}`}
+            bind:value={name}
+            onblur={onNameBlur}
+            maxlength={64}
+            required
+          />
+          {#if nameError}
+            <p class="text-sm text-danger">{nameError}</p>
+          {/if}
+        </div>
+
+        <div class="space-y-1">
+          <label for="guild-settings-description" class="text-sm font-medium">Description</label>
+          <textarea
+            id="guild-settings-description"
+            class="field h-24"
+            bind:value={description}
+            maxlength={512}
+          ></textarea>
+        </div>
+
+        <div class="space-y-1">
+          <label for="guild-settings-icon" class="text-sm font-medium">Guild icon (optional)</label>
+          <input
+            id="guild-settings-icon"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            class="file-field"
+            onchange={onIconChange}
+          />
+          {#if iconError}
+            <p class="text-sm text-danger">{iconError}</p>
+          {/if}
+        </div>
+
+        <button
+          type="submit"
+          class="btn btn-primary w-full"
+          disabled={saving}
+        >
+          {saving ? 'Saving...' : 'Save Guild'}
+        </button>
+      </form>
+
+      <section class="mt-8 border-t pt-6" aria-labelledby="guild-roles-heading">
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <div>
+            <h3 id="guild-roles-heading" class="text-lg font-bold text-heading">Roles</h3>
+            <p class="text-sm text-muted-foreground">
+              Owner role appears first, custom roles in hierarchy order, and @everyone remains last.
+            </p>
+          </div>
           <button
             type="button"
-            class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-            onclick={closeCreateRoleDialog}
+            class="btn btn-secondary"
+            onclick={openCreateRoleDialog}
           >
-            Cancel
+            Create role
           </button>
-        </header>
+        </div>
 
-        <form class="space-y-4" onsubmit={handleCreateRoleSubmit} data-testid="create-role-form">
-          <div class="space-y-1">
-            <label for="guild-role-create-name" class="text-sm font-medium">Role name</label>
-            <input
-              id="guild-role-create-name"
-              type="text"
-              class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-                createRoleNameError
-                  ? 'border-destructive focus:ring-destructive'
-                  : 'border-input focus:ring-ring'
-              }`}
-              bind:value={createRoleName}
-              onblur={onCreateRoleNameBlur}
-              maxlength={64}
-              required
-            />
-            {#if createRoleNameError}
-              <p class="text-sm text-destructive">{createRoleNameError}</p>
-            {/if}
-          </div>
+        {#if rolesStatusMessage}
+          <p class="notice notice-success mb-3">
+            {rolesStatusMessage}
+          </p>
+        {/if}
+        {#if rolesErrorMessage}
+          <p class="notice notice-error mb-3" role="alert">
+            {rolesErrorMessage}
+          </p>
+        {/if}
 
-          <div class="space-y-1">
-            <label for="guild-role-create-color" class="text-sm font-medium">Role color</label>
-            <input
-              id="guild-role-create-color"
-              type="color"
-              class="h-10 w-20 rounded-md border border-input bg-background p-1"
-              bind:value={createRoleColor}
-              onblur={onCreateRoleColorBlur}
-            />
-            {#if createRoleColorError}
-              <p class="text-sm text-destructive">{createRoleColorError}</p>
-            {/if}
-          </div>
+        {#if roleList.length === 0}
+          <p class="text-sm text-muted-foreground">
+            No roles available.
+          </p>
+        {:else}
+          <ul class="space-y-2">
+            {#each roleList as role (role.id)}
+              <li
+                class={`flex items-center justify-between gap-3 rounded-lg p-3 ${
+                  role.isSystem
+                    ? 'bg-background'
+                    : 'bg-background'
+                }`}
+                data-testid={`guild-role-item-${role.id}`}
+                draggable={isRoleReorderable(role)}
+                ondragstart={(event) => handleRoleDragStart(event, role)}
+                ondragover={(event) => handleRoleDragOver(event, role)}
+                ondrop={(event) => void handleRoleDrop(event, role)}
+                ondragend={handleRoleDragEnd}
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span
+                      class="inline-block h-3 w-3 shrink-0 rounded-full border border-border"
+                      style={`background-color: ${role.color}`}
+                      aria-hidden="true"
+                    ></span>
+                    <p
+                      class="truncate text-sm font-medium text-foreground"
+                      data-testid="guild-role-name"
+                    >
+                      {role.name}
+                    </p>
+                  </div>
+                  <div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+                    {#if role.isSystem}
+                      <span class="rounded-md bg-white/8 px-1.5 py-0.5">System role</span>
+                    {/if}
+                    {#if isFixedRole(role)}
+                      <span class="rounded-md bg-white/8 px-1.5 py-0.5">Fixed position</span>
+                    {:else}
+                      <span class="rounded-md bg-white/8 px-1.5 py-0.5">Drag to reorder</span>
+                    {/if}
+                    <span>Color: {role.color}</span>
+                  </div>
+                </div>
 
-          {#if createRoleError}
-            <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-              {createRoleError}
+                <div class="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    onclick={() => openPermissionsDialog(role)}
+                    aria-label={`Edit permissions for ${role.name}`}
+                  >
+                    Permissions
+                  </button>
+                  {#if role.canEdit}
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      onclick={() => openEditRoleDialog(role)}
+                      aria-label={`Edit role ${role.name}`}
+                    >
+                      Edit
+                    </button>
+                  {/if}
+                  {#if role.canDelete}
+                    <button
+                      type="button"
+                      class="btn btn-danger btn-sm"
+                      onclick={() => openDeleteRoleDialog(role)}
+                      aria-label={`Delete role ${role.name}`}
+                    >
+                      Delete
+                    </button>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      <section class="mt-8 border-t pt-6" aria-labelledby="guild-ban-list-heading">
+        <div class="mb-3">
+          <h3 id="guild-ban-list-heading" class="text-lg font-bold text-heading">Ban list</h3>
+          <p class="text-sm text-muted-foreground">
+            Active guild bans can be reviewed here and revoked when needed.
+          </p>
+        </div>
+
+        {#if bansStatusMessage}
+          <p class="notice notice-success mb-3">
+            {bansStatusMessage}
+          </p>
+        {/if}
+        {#if bansErrorMessage}
+          <p class="notice notice-error mb-3" role="alert">
+            {bansErrorMessage}
+          </p>
+        {/if}
+
+        {#if bans.length === 0}
+          <p class="text-sm text-muted-foreground">
+            No active bans.
+          </p>
+        {:else}
+          <ul class="space-y-2">
+            {#each bans as ban (ban.id)}
+              <li class="flex items-start justify-between gap-6 rounded-lg px-3 py-2.5 hover:bg-white/4">
+                <div class="min-w-0 space-y-1">
+                  <p class="text-sm font-medium text-foreground">
+                    {banTargetLabel(ban)} <span class="text-xs text-muted-foreground">(@{ban.targetUsername})</span>
+                  </p>
+                  <p class="text-xs text-muted-foreground">
+                    Reason: {ban.reason}
+                  </p>
+                  <p class="text-xs text-muted-foreground">
+                    Banned by {banActorLabel(ban)} on {formatBanTimestamp(ban.createdAt)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  onclick={() => void confirmUnban(ban)}
+                  disabled={unbanSubmittingBanId !== null}
+                  aria-label={`Unban user ${ban.targetUsername}`}
+                >
+                  {#if unbanSubmittingBanId === ban.id}
+                    Unbanning...
+                  {:else}
+                    Unban
+                  {/if}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      <section
+        class="mt-8 border-t pt-6"
+        aria-labelledby="guild-danger-zone-heading"
+      >
+        <h3
+          id="guild-danger-zone-heading"
+          class="text-base font-semibold text-danger"
+        >
+          Danger Zone
+        </h3>
+        <div
+          class="mt-3 flex flex-col gap-3 rounded-md border border-destructive/30 bg-destructive/5 p-4 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div>
+            <p class="text-sm font-medium text-foreground">Delete guild</p>
+            <p class="text-sm text-muted-foreground">
+              Permanently deletes this guild and all of its channels,
+              messages, roles, and members. This cannot be undone.
             </p>
-          {/if}
-
+          </div>
           <button
-            type="submit"
-            class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={createRoleSubmitting}
+            type="button"
+            class="btn btn-danger"
+            onclick={openDeleteGuildDialog}
           >
-            {createRoleSubmitting ? 'Creating...' : 'Create role'}
+            Delete guild
           </button>
-        </form>
-      </div>
-    </div>
+        </div>
+      </section>
+    {/if}
+  </Modal>
+
+  {#if createRoleDialogOpen}
+    <Modal
+      title="Create role"
+      label="Create role"
+      onclose={closeCreateRoleDialog}
+    >
+      <form class="space-y-4" onsubmit={handleCreateRoleSubmit} data-testid="create-role-form">
+        <div class="space-y-1">
+          <label for="guild-role-create-name" class="text-sm font-medium">Role name</label>
+          <input
+            id="guild-role-create-name"
+            type="text"
+            class={`field ${createRoleNameError ? 'field-invalid' : ''}`}
+            bind:value={createRoleName}
+            onblur={onCreateRoleNameBlur}
+            maxlength={64}
+            required
+          />
+          {#if createRoleNameError}
+            <p class="text-sm text-danger">{createRoleNameError}</p>
+          {/if}
+        </div>
+
+        <div class="space-y-1">
+          <label for="guild-role-create-color" class="text-sm font-medium">Role color</label>
+          <input
+            id="guild-role-create-color"
+            type="color"
+            class="h-10 w-20 rounded-lg border border-input bg-well p-1"
+            bind:value={createRoleColor}
+            onblur={onCreateRoleColorBlur}
+          />
+          {#if createRoleColorError}
+            <p class="text-sm text-danger">{createRoleColorError}</p>
+          {/if}
+        </div>
+
+        {#if createRoleError}
+          <p class="notice notice-error" role="alert">
+            {createRoleError}
+          </p>
+        {/if}
+
+        <button
+          type="submit"
+          class="btn btn-primary w-full"
+          disabled={createRoleSubmitting}
+        >
+          {createRoleSubmitting ? 'Creating...' : 'Create role'}
+        </button>
+      </form>
+    </Modal>
   {/if}
 
   {#if editRoleDialogOpen && editRoleTarget}
-    <div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="presentation">
-      <div
-        class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Edit role"
-      >
-        <header class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold">Edit role</h3>
-          <button
-            type="button"
-            class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-            onclick={closeEditRoleDialog}
-          >
-            Cancel
-          </button>
-        </header>
-
-        <form class="space-y-4" onsubmit={handleEditRoleSubmit} data-testid="edit-role-form">
-          <div class="space-y-1">
-            <label for="guild-role-edit-name" class="text-sm font-medium">Role name</label>
-            <input
-              id="guild-role-edit-name"
-              type="text"
-              class={`w-full rounded-md border bg-background px-3 py-2 text-base focus:outline-none focus:ring-2 ${
-                editRoleNameError
-                  ? 'border-destructive focus:ring-destructive'
-                  : 'border-input focus:ring-ring'
-              }`}
-              bind:value={editRoleName}
-              onblur={onEditRoleNameBlur}
-              maxlength={64}
-              required
-            />
-            {#if editRoleNameError}
-              <p class="text-sm text-destructive">{editRoleNameError}</p>
-            {/if}
-          </div>
-
-          <div class="space-y-1">
-            <label for="guild-role-edit-color" class="text-sm font-medium">Role color</label>
-            <input
-              id="guild-role-edit-color"
-              type="color"
-              class="h-10 w-20 rounded-md border border-input bg-background p-1"
-              bind:value={editRoleColor}
-              onblur={onEditRoleColorBlur}
-            />
-            {#if editRoleColorError}
-              <p class="text-sm text-destructive">{editRoleColorError}</p>
-            {/if}
-          </div>
-
-          {#if editRoleError}
-            <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-              {editRoleError}
-            </p>
+    <Modal
+      title="Edit role"
+      label="Edit role"
+      onclose={closeEditRoleDialog}
+    >
+      <form class="space-y-4" onsubmit={handleEditRoleSubmit} data-testid="edit-role-form">
+        <div class="space-y-1">
+          <label for="guild-role-edit-name" class="text-sm font-medium">Role name</label>
+          <input
+            id="guild-role-edit-name"
+            type="text"
+            class={`field ${editRoleNameError ? 'field-invalid' : ''}`}
+            bind:value={editRoleName}
+            onblur={onEditRoleNameBlur}
+            maxlength={64}
+            required
+          />
+          {#if editRoleNameError}
+            <p class="text-sm text-danger">{editRoleNameError}</p>
           {/if}
+        </div>
 
-          <button
-            type="submit"
-            class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={editRoleSubmitting}
-          >
-            {editRoleSubmitting ? 'Saving...' : 'Save role'}
-          </button>
-        </form>
-      </div>
-    </div>
+        <div class="space-y-1">
+          <label for="guild-role-edit-color" class="text-sm font-medium">Role color</label>
+          <input
+            id="guild-role-edit-color"
+            type="color"
+            class="h-10 w-20 rounded-lg border border-input bg-well p-1"
+            bind:value={editRoleColor}
+            onblur={onEditRoleColorBlur}
+          />
+          {#if editRoleColorError}
+            <p class="text-sm text-danger">{editRoleColorError}</p>
+          {/if}
+        </div>
+
+        {#if editRoleError}
+          <p class="notice notice-error" role="alert">
+            {editRoleError}
+          </p>
+        {/if}
+
+        <button
+          type="submit"
+          class="btn btn-primary w-full"
+          disabled={editRoleSubmitting}
+        >
+          {editRoleSubmitting ? 'Saving...' : 'Save role'}
+        </button>
+      </form>
+    </Modal>
   {/if}
 
   {#if permissionsDialogOpen && permissionsRoleTarget}
-    <div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="presentation">
-      <div
-        class="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg border border-border bg-card p-6 shadow-2xl"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Role permissions"
-      >
-        <header class="mb-4 flex items-center justify-between">
-          <h3 class="text-lg font-semibold">Role permissions</h3>
-          <button
-            type="button"
-            class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-            onclick={closePermissionsDialog}
-          >
-            Close
-          </button>
-        </header>
+    <Modal
+      title="Role permissions"
+      label="Role permissions"
+      description={`Managing permissions for ${permissionsRoleTarget.name}`}
+      size="md"
+      onclose={closePermissionsDialog}
+    >
 
-        <p class="mb-3 text-sm text-foreground">
-          Managing permissions for <strong>{permissionsRoleTarget.name}</strong>.
+      {#if isOwnerPseudoRole(permissionsRoleTarget)}
+        <p class="mb-3 rounded-lg bg-primary/20 px-3 py-2 text-sm text-mention">
+          The Owner role always has all permissions implicitly and cannot be modified.
         </p>
+      {/if}
 
-        {#if isOwnerPseudoRole(permissionsRoleTarget)}
-          <p class="mb-3 rounded-md border border-fire/40 bg-fire/10 p-3 text-sm text-fire">
-            The Owner role always has all permissions implicitly and cannot be modified.
-          </p>
-        {/if}
+      {#if permissionsError}
+        <p class="notice notice-error mb-3" role="alert">
+          {permissionsError}
+        </p>
+      {/if}
 
-        {#if permissionsError}
-          <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-            {permissionsError}
-          </p>
-        {/if}
+      <ul class="space-y-2">
+        {#each permissionCatalog as permission (permission.key)}
+          <li class="flex items-start justify-between gap-6 rounded-lg px-3 py-2.5 hover:bg-white/4">
+            <div class="min-w-0">
+              <p class="text-sm font-medium text-foreground">{permission.label}</p>
+              <p class="text-xs text-muted-foreground">{permission.description}</p>
+            </div>
+            <label class="flex shrink-0 items-center gap-2">
+              <input
+                type="checkbox"
+                class="h-4 w-4 accent-primary"
+                checked={permissionIsEnabled(permission)}
+                onchange={(event) => void handlePermissionToggle(permission, event)}
+                disabled={!permissionsRoleTarget.canEdit || permissionsSavingKey !== null}
+                aria-label={permission.label}
+              />
+              <span class="text-xs text-muted-foreground">
+                {permissionIsEnabled(permission) ? 'On' : 'Off'}
+              </span>
+            </label>
+          </li>
+        {/each}
+      </ul>
 
-        <ul class="space-y-2">
-          {#each permissionCatalog as permission (permission.key)}
-            <li class="flex items-start justify-between gap-3 rounded-md border border-border bg-background p-3">
-              <div class="min-w-0">
-                <p class="text-sm font-medium text-foreground">{permission.label}</p>
-                <p class="text-xs text-muted-foreground">{permission.description}</p>
-              </div>
-              <label class="flex shrink-0 items-center gap-2">
-                <input
-                  type="checkbox"
-                  class="h-4 w-4 accent-fire"
-                  checked={permissionIsEnabled(permission)}
-                  onchange={(event) => void handlePermissionToggle(permission, event)}
-                  disabled={!permissionsRoleTarget.canEdit || permissionsSavingKey !== null}
-                  aria-label={permission.label}
-                />
-                <span class="text-xs text-muted-foreground">
-                  {permissionIsEnabled(permission) ? 'On' : 'Off'}
-                </span>
-              </label>
-            </li>
-          {/each}
-        </ul>
-
-        {#if permissionsSavingKey}
-          <p class="mt-3 text-xs text-muted-foreground" aria-live="polite">
-            Saving permission change...
-          </p>
-        {/if}
-      </div>
-    </div>
+      {#if permissionsSavingKey}
+        <p class="mt-3 text-xs text-muted-foreground" aria-live="polite">
+          Saving permission change...
+        </p>
+      {/if}
+    </Modal>
   {/if}
 
   {#if deleteRoleDialogOpen && deleteRoleTarget}
-    <div class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" role="presentation">
-      <div
-        class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Delete role"
-      >
-        <header class="mb-4">
-          <h3 class="text-lg font-semibold">Delete role</h3>
-        </header>
+    <Modal
+      title="Delete role"
+      label="Delete role"
+      onclose={closeDeleteRoleDialog}
+    >
+      <p class="mb-3 text-sm text-foreground">
+        You are about to delete <strong>{deleteRoleTarget.name}</strong>.
+      </p>
+      <p class="notice notice-error mb-4">
+        This action is irreversible and removes this role from all assigned members.
+      </p>
 
-        <p class="mb-3 text-sm text-foreground">
-          You are about to delete <strong>{deleteRoleTarget.name}</strong>.
+      {#if deleteRoleError}
+        <p class="notice notice-error mb-4" role="alert">
+          {deleteRoleError}
         </p>
-        <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          This action is irreversible and removes this role from all assigned members.
-        </p>
+      {/if}
 
-        {#if deleteRoleError}
-          <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-            {deleteRoleError}
-          </p>
-        {/if}
-
-        <div class="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md bg-muted px-3 py-2 text-sm text-foreground hover:opacity-90"
-            onclick={closeDeleteRoleDialog}
-            disabled={deleteRoleSubmitting}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void confirmDeleteRole()}
-            disabled={deleteRoleSubmitting}
-          >
-            {deleteRoleSubmitting ? 'Deleting...' : 'Delete role'}
-          </button>
-        </div>
-      </div>
-    </div>
+      {#snippet footer()}
+        <button
+          type="button"
+          class="btn btn-secondary"
+          onclick={closeDeleteRoleDialog}
+          disabled={deleteRoleSubmitting}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger"
+          onclick={() => void confirmDeleteRole()}
+          disabled={deleteRoleSubmitting}
+        >
+          {deleteRoleSubmitting ? 'Deleting...' : 'Delete role'}
+        </button>
+      {/snippet}
+    </Modal>
   {/if}
 
   {#if deleteGuildDialogOpen && guild}
-    <div
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
-      role="presentation"
+    <Modal
+      title={`Delete ${guild.name}`}
+      label="Delete guild"
+      onclose={closeDeleteGuildDialog}
     >
-      <div
-        class="w-full max-w-md rounded-lg border border-border bg-card p-6 shadow-2xl"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Delete guild"
-      >
-        <header class="mb-4">
-          <h3 class="text-lg font-semibold text-destructive">
-            Delete {guild.name}
-          </h3>
-        </header>
+      <p class="mb-3 text-sm text-foreground">
+        This permanently deletes <strong>{guild.name}</strong> and all of its
+        channels, messages, roles, and members.
+      </p>
+      <p class="notice notice-error mb-4">
+        This action is irreversible.
+      </p>
 
-        <p class="mb-3 text-sm text-foreground">
-          This permanently deletes <strong>{guild.name}</strong> and all of its
-          channels, messages, roles, and members.
-        </p>
-        <p class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          This action is irreversible.
-        </p>
+      <p class="mb-2 text-sm text-foreground">
+        Type <strong>{guild.name}</strong> to confirm:
+      </p>
+      <input
+        type="text"
+        class="field"
+        bind:value={deleteGuildConfirmInput}
+        placeholder={guild.name}
+        aria-label={`Type ${guild.name} to confirm`}
+        autocomplete="off"
+        disabled={deleteGuildSubmitting}
+      />
 
-        <p class="mb-2 text-sm text-foreground">
-          Type <strong>{guild.name}</strong> to confirm:
+      {#if deleteGuildError}
+        <p
+          class="notice notice-error mb-4"
+          role="alert"
+        >
+          {deleteGuildError}
         </p>
-        <input
-          type="text"
-          class="mb-4 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
-          bind:value={deleteGuildConfirmInput}
-          placeholder={guild.name}
-          aria-label={`Type ${guild.name} to confirm`}
-          autocomplete="off"
+      {/if}
+
+      {#snippet footer()}
+        <button
+          type="button"
+          class="btn btn-secondary"
+          onclick={closeDeleteGuildDialog}
           disabled={deleteGuildSubmitting}
-        />
-
-        {#if deleteGuildError}
-          <p
-            class="mb-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-            role="alert"
-          >
-            {deleteGuildError}
-          </p>
-        {/if}
-
-        <div class="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-md bg-muted px-3 py-2 text-sm text-foreground hover:opacity-90"
-            onclick={closeDeleteGuildDialog}
-            disabled={deleteGuildSubmitting}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void confirmDeleteGuild()}
-            disabled={deleteGuildSubmitting || !deleteGuildConfirmed}
-          >
-            {deleteGuildSubmitting ? 'Deleting...' : 'Delete guild'}
-          </button>
-        </div>
-      </div>
-    </div>
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="btn btn-danger"
+          onclick={() => void confirmDeleteGuild()}
+          disabled={deleteGuildSubmitting || !deleteGuildConfirmed}
+        >
+          {deleteGuildSubmitting ? 'Deleting...' : 'Delete guild'}
+        </button>
+      {/snippet}
+    </Modal>
   {/if}
 {/if}

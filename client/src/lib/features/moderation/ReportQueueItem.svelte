@@ -39,7 +39,7 @@ function cardClass(status: ReportQueueStatus): string {
   if (status === 'pending') {
     return 'border-amber-400/40 bg-amber-500/5'
   }
-  return 'border-border bg-card/60'
+  return 'border-border bg-raised'
 }
 
 function formatTimestamp(value: string): string {
@@ -114,7 +114,7 @@ function isActionDisabled(action: QueueAction): boolean {
       {#if entry.status === 'pending'}
         <button
           type="button"
-          class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+          class="btn btn-secondary btn-sm"
           onclick={() => onReview?.(entry.id)}
           disabled={isActionDisabled('review')}
           data-testid={`report-action-review-${entry.id}`}
@@ -124,7 +124,7 @@ function isActionDisabled(action: QueueAction): boolean {
       {/if}
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+        class="btn btn-secondary btn-sm"
         onclick={() => onDismiss?.(entry.id)}
         disabled={isActionDisabled('dismiss')}
         data-testid={`report-action-dismiss-${entry.id}`}
@@ -133,7 +133,7 @@ function isActionDisabled(action: QueueAction): boolean {
       </button>
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+        class="btn btn-secondary btn-sm"
         onclick={() => onAct?.(entry.id, 'warn')}
         disabled={isActionDisabled('warn')}
         data-testid={`report-action-warn-${entry.id}`}
@@ -142,7 +142,7 @@ function isActionDisabled(action: QueueAction): boolean {
       </button>
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+        class="btn btn-secondary btn-sm"
         onclick={() => onAct?.(entry.id, 'mute')}
         disabled={isActionDisabled('mute')}
         data-testid={`report-action-mute-${entry.id}`}
@@ -151,7 +151,7 @@ function isActionDisabled(action: QueueAction): boolean {
       </button>
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+        class="btn btn-secondary btn-sm"
         onclick={() => onAct?.(entry.id, 'kick')}
         disabled={isActionDisabled('kick')}
         data-testid={`report-action-kick-${entry.id}`}
@@ -160,7 +160,7 @@ function isActionDisabled(action: QueueAction): boolean {
       </button>
       <button
         type="button"
-        class="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-muted disabled:opacity-60"
+        class="btn btn-secondary btn-sm"
         onclick={() => onAct?.(entry.id, 'ban')}
         disabled={isActionDisabled('ban')}
         data-testid={`report-action-ban-${entry.id}`}

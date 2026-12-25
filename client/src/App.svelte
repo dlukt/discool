@@ -5,10 +5,13 @@ import { onMount, untrack } from 'svelte'
 import { ApiError, getInstanceStatus, type InstanceStatus } from '$lib/api'
 
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
+import MediaImage from '$lib/components/MediaImage.svelte'
+// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import SetupPage from '$lib/components/SetupPage.svelte'
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import ToastViewport from '$lib/components/ToastViewport.svelte'
 import { channelState } from '$lib/features/channel/channelStore.svelte'
+import { clearDrafts } from '$lib/features/chat/drafts'
 import { dmState } from '$lib/features/dm/dmStore.svelte'
 import {
   getInviteMetadata,
@@ -26,12 +29,16 @@ import { identityState } from '$lib/features/identity/identityStore.svelte'
 import LoginView from '$lib/features/identity/LoginView.svelte'
 import {
   getLastLocation,
+  isRecoveryNudgeDismissed,
   saveLastLocation,
   saveLastViewedChannel,
+  saveRecoveryNudgeDismissed,
 } from '$lib/features/identity/navigationState'
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import RecoveryPrompt from '$lib/features/identity/RecoveryPrompt.svelte'
 import { presenceState } from '$lib/features/members/presenceStore.svelte'
+import { clearMedia } from '$lib/media.svelte'
+import { currentRoute } from './routes/currentRoute.svelte'
 import {
   createAuthenticatedRoutes,
   isPersistableLocation,
@@ -51,6 +58,9 @@ let showIdentityRecovery = $state(false)
 let initialRouteResolved = $state(false)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
 let shellBootstrapping = $state(true)
+
+// biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
+const loadShell = () => import('$lib/features/shell/ShellRoute.svelte')
 
 const INVALID_INVITE_MESSAGE = 'This invite link is invalid or has expired'
 const UNREACHABLE_INVITE_MESSAGE =
@@ -129,6 +139,7 @@ let showRecoveryNudge = $derived(
     identityState.session &&
       !identityState.recoveryEmailLoading &&
       !identityState.recoveryNudgeDismissed &&
+      !isRecoveryNudgeDismissed(identityState.session.user.id) &&
       !identityState.recoveryEmailStatus?.associated,
   ),
 )
@@ -269,6 +280,10 @@ $effect(() => {
     channelState.clear()
     dmState.clearAll()
     blockState.clearAll()
+    clearMedia()
+    clearDrafts()
+    // Otherwise the next sign-in starts out on the previous user's route.
+    currentRoute.route = null
     initialRouteResolved = false
     shellBootstrapping = true
   })
@@ -342,6 +357,13 @@ function handleOpenSettings(): void {
 }
 
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
+function handleDismissRecoveryNudge(): void {
+  const userId = identityState.session?.user.id
+  if (userId) saveRecoveryNudgeDismissed(userId)
+  identityState.dismissRecoveryNudge()
+}
+
+// biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
 function handleRetryInviteJoin(): void {
   inviteJoinErrorMessage = null
   inviteJoinAttemptedForCode = null
@@ -400,16 +422,16 @@ onMount(() => {
 </script>
 
 {#if loading}
-  <main class="min-h-screen bg-background p-8">
+  <main class="auth-page">
     <p class="text-center text-sm text-muted-foreground">Loading...</p>
   </main>
 {:else if errorMessage}
-  <main class="min-h-screen bg-background p-8">
-    <div class="mx-auto w-full max-w-md space-y-4 rounded-lg border border-border bg-card p-6">
-      <p class="text-sm text-destructive">{errorMessage}</p>
+  <main class="auth-page">
+    <div class="auth-card space-y-4">
+      <p class="text-sm text-danger">{errorMessage}</p>
       <button
         type="button"
-        class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
+        class="btn btn-primary w-full"
         onclick={() => void loadStatus()}
       >
         Retry
@@ -417,34 +439,34 @@ onMount(() => {
     </div>
   </main>
 {:else if status && !status.initialized}
-  <SetupPage on:complete={() => void loadStatus()} />
+  <SetupPage oncomplete={() => void loadStatus()} />
 {:else if status && status.initialized && identityState.session && inviteCode}
-  <main class="min-h-screen bg-background p-8">
-    <div class="mx-auto w-full max-w-md space-y-4 rounded-lg border border-border bg-card p-6">
+  <main class="auth-page">
+    <div class="auth-card space-y-4">
       {#if inviteLoading}
         <p class="text-sm text-muted-foreground">Checking invite…</p>
       {:else if inviteErrorMessage}
-        <p class="text-sm text-destructive">{inviteErrorMessage}</p>
+        <p class="text-sm text-danger">{inviteErrorMessage}</p>
         <button
           type="button"
-          class="inline-flex w-full items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
+          class="btn btn-secondary w-full"
           onclick={handleDismissInviteFlow}
         >
           Continue to app
         </button>
       {:else if inviteJoinErrorMessage}
-        <p class="text-sm text-destructive">{inviteJoinErrorMessage}</p>
+        <p class="text-sm text-danger">{inviteJoinErrorMessage}</p>
         <div class="flex gap-2">
           <button
             type="button"
-            class="inline-flex flex-1 items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
+            class="btn btn-primary flex-1"
             onclick={handleRetryInviteJoin}
           >
             Retry join
           </button>
           <button
             type="button"
-            class="inline-flex flex-1 items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
+            class="btn btn-secondary flex-1"
             onclick={handleDismissInviteFlow}
           >
             Cancel
@@ -466,14 +488,14 @@ onMount(() => {
         <div class="flex gap-2">
           <button
             type="button"
-            class="inline-flex flex-1 items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
+            class="btn btn-primary flex-1"
             onclick={handleAcceptInviteWelcome}
           >
             {inviteMetadata?.welcomeScreen.acceptLabel ?? 'Accept & Continue'}
           </button>
           <button
             type="button"
-            class="inline-flex flex-1 items-center justify-center rounded-md bg-muted px-4 py-2 text-sm font-medium text-foreground transition-opacity hover:opacity-90"
+            class="btn btn-secondary flex-1"
             onclick={handleDismissInviteFlow}
           >
             Cancel
@@ -482,10 +504,10 @@ onMount(() => {
       {:else}
         <div class="flex items-center gap-3">
           {#if inviteMetadata?.guildIconUrl}
-            <img
+            <MediaImage
               src={inviteMetadata.guildIconUrl}
               alt="Guild icon"
-              class="h-10 w-10 rounded-full border border-border object-cover"
+              class="size-10 rounded-xl object-cover"
             />
           {/if}
           <div class="space-y-1">
@@ -503,8 +525,8 @@ onMount(() => {
   </main>
 {:else if status && status.initialized && identityState.session}
   {#if shellBootstrapping}
-    <main class="min-h-screen bg-background p-8">
-      <div class="mx-auto w-full max-w-2xl space-y-4 rounded-lg border border-border bg-card p-6">
+    <main class="auth-page">
+      <div class="auth-card space-y-4 max-w-2xl">
         <p class="text-sm text-muted-foreground">Loading workspace...</p>
         <div class="h-2 w-full animate-pulse rounded bg-muted"></div>
         <div class="h-2 w-11/12 animate-pulse rounded bg-muted"></div>
@@ -512,16 +534,22 @@ onMount(() => {
       </div>
     </main>
   {:else}
-    <Router
-      routes={authenticatedRoutes}
-      isAdmin={isAdminUser}
-      displayName={identityState.session.user.displayName}
-      showRecoveryNudge={showRecoveryNudge}
-      onOpenSettings={handleOpenSettings}
-      onDismissRecoveryNudge={() => identityState.dismissRecoveryNudge()}
-      onLogout={() => identityState.logout()}
-      onRouteResolved={handleShellRouteResolved}
-    />
+    <Router routes={authenticatedRoutes} />
+    {#await loadShell() then { default: Shell }}
+      {#if currentRoute.route}
+        <Shell
+          route={currentRoute.route}
+          mode={currentRoute.mode}
+          isAdmin={isAdminUser}
+          displayName={identityState.session.user.displayName}
+          showRecoveryNudge={showRecoveryNudge}
+          onOpenSettings={handleOpenSettings}
+          onDismissRecoveryNudge={handleDismissRecoveryNudge}
+          onLogout={() => identityState.logout()}
+          onRouteResolved={handleShellRouteResolved}
+        />
+      {/if}
+    {/await}
   {/if}
 {:else if status && status.initialized && identityState.identityCorrupted}
   {#if showIdentityRecovery || recoveryToken}
@@ -597,8 +625,8 @@ onMount(() => {
     />
   {/if}
 {:else if status && status.initialized && identityState.identity && identityState.authenticating}
-  <main class="min-h-screen bg-background p-8">
-    <div class="mx-auto w-full max-w-md space-y-4 rounded-lg border border-border bg-card p-6">
+  <main class="auth-page">
+    <div class="auth-card space-y-4">
       <p class="text-center text-sm text-muted-foreground">Signing in...</p>
       <div class="h-2 w-full animate-pulse rounded bg-muted"></div>
       <div class="h-2 w-5/6 animate-pulse rounded bg-muted"></div>
@@ -606,12 +634,12 @@ onMount(() => {
     </div>
   </main>
 {:else if status && status.initialized && identityState.identity && identityState.authError}
-  <main class="min-h-screen bg-background p-8">
-    <div class="mx-auto w-full max-w-md space-y-4 rounded-lg border border-border bg-card p-6">
-      <p class="text-sm text-destructive">{identityState.authError}</p>
+  <main class="auth-page">
+    <div class="auth-card space-y-4">
+      <p class="text-sm text-danger">{identityState.authError}</p>
       <button
         type="button"
-        class="inline-flex w-full items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
+        class="btn btn-primary w-full"
         onclick={() => void identityState.authenticate()}
       >
         {identityState.authError.startsWith('Signed out') ? 'Sign in' : 'Try again'}
@@ -619,7 +647,7 @@ onMount(() => {
     </div>
   </main>
 {:else}
-  <main class="min-h-screen bg-background p-8">
+  <main class="auth-page">
     <p class="text-center text-sm text-muted-foreground">Signing in...</p>
   </main>
 {/if}

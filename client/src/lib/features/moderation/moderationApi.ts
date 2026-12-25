@@ -61,10 +61,7 @@ export type UserContentReport = {
 }
 
 export type ReportQueueStatus =
-  | 'pending'
-  | 'reviewed'
-  | 'actioned'
-  | 'dismissed'
+  'pending' | 'reviewed' | 'actioned' | 'dismissed'
 
 export type ReportQueueActionType = 'warn' | 'mute' | 'kick' | 'ban'
 
@@ -185,12 +182,7 @@ export type MessageDeleteAction = {
 
 export type ModerationLogOrder = 'asc' | 'desc'
 export type ModerationLogActionType =
-  | 'mute'
-  | 'kick'
-  | 'ban'
-  | 'voice_kick'
-  | 'message_delete'
-  | 'warn'
+  'mute' | 'kick' | 'ban' | 'voice_kick' | 'message_delete' | 'warn'
 
 export type FetchModerationLogInput = {
   limit?: number

@@ -9,12 +9,14 @@ type Props = {
   isAdmin: boolean
   showRecoveryNudge: boolean
   showVoiceControls?: boolean
+  visible?: boolean
 }
 
-let { mode }: Props = $props()
+let { mode, visible = true }: Props = $props()
 </script>
 
 <section data-testid="message-area">
   <h2>Messages</h2>
   <span>{mode}</span>
+  <span data-testid="message-area-visible">{visible}</span>
 </section>

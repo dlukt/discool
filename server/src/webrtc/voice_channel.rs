@@ -186,6 +186,9 @@ impl VoiceRuntime {
             .get(&key)
             .map(|session| Arc::clone(&session.peer_connection))
             .ok_or_else(|| "Voice session not found. Rejoin the voice channel.".to_string())?;
+        if !accepts_audio(sdp) {
+            return Err("voice answer SDP must accept the offered audio section".to_string());
+        }
         let answer = RTCSessionDescription::answer(sdp.trim().to_string())
             .map_err(|error| format!("invalid voice answer SDP: {error}"))?;
         peer_connection
@@ -465,6 +468,18 @@ async fn create_gathered_offer(
     Ok(local_description)
 }
 
+/// Whether an answer takes up the audio section every voice offer contains.
+/// A section is declined by answering it with port 0 (RFC 3264 section 6).
+///
+/// Checked here because webrtc 0.21.5 applies an answer without any media
+/// section as if it were valid, leaving a session that can never connect.
+fn accepts_audio(sdp: &str) -> bool {
+    sdp.lines()
+        .filter_map(|line| line.trim().strip_prefix("m=audio "))
+        .filter_map(|media| media.split_whitespace().next())
+        .any(|port| port != "0")
+}
+
 fn extract_candidates(
     guild_slug: &str,
     channel_slug: &str,
@@ -740,5 +755,26 @@ mod tests {
             .disconnect_user_from_channel("guild", "voice-a", "user-1")
             .await;
         assert!(repeated_disconnect.is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_that_do_not_accept_audio_are_rejected() {
+        let runtime = VoiceRuntime::new(VoiceConfig {
+            stun_urls: Vec::new(),
+            ..VoiceConfig::default()
+        });
+        runtime
+            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .await
+            .expect("voice signaling should start");
+
+        let session = "v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=Discool Answer\r\nt=0 0\r\n";
+        let declined = format!("{session}m=audio 0 UDP/TLS/RTP/SAVPF 111\r\n");
+        for sdp in [session, declined.as_str()] {
+            let result = runtime
+                .apply_answer("conn-1", "guild", "voice-room", sdp)
+                .await;
+            assert!(result.is_err(), "answer was accepted: {sdp:?}");
+        }
     }
 }

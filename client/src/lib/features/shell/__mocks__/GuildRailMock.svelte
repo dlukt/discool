@@ -3,7 +3,6 @@
 type Props = {
   activeGuild: string
   activeChannel: string
-  activeDm: string | null
   mode: 'home' | 'channel' | 'dm' | 'settings' | 'admin'
 }
 

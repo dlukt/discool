@@ -1,43 +1,41 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
-import {
-  goto,
-  type RouteResult,
-  route as routerLink,
-} from '@mateothegreat/svelte5-router'
-import { onMount, tick } from 'svelte'
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import { goto, type RouteResult } from '@mateothegreat/svelte5-router'
+import { onMount, tick, untrack } from 'svelte'
 
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
+import Icon from '$lib/components/Icon.svelte'
+import type { IconName } from '$lib/components/icons'
+import MediaImage from '$lib/components/MediaImage.svelte'
 import ChannelList from '$lib/features/channel/ChannelList.svelte'
 import { channelState } from '$lib/features/channel/channelStore.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import MessageArea from '$lib/features/chat/MessageArea.svelte'
 import { messageState } from '$lib/features/chat/messageStore.svelte'
+import DMList from '$lib/features/dm/DMList.svelte'
 import { dmState } from '$lib/features/dm/dmStore.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import GuildRail from '$lib/features/guild/GuildRail.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import GuildSettings from '$lib/features/guild/GuildSettings.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import InviteModal from '$lib/features/guild/InviteModal.svelte'
 import { blockState } from '$lib/features/identity/blockStore.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import MemberList from '$lib/features/members/MemberList.svelte'
 import { presenceState } from '$lib/features/members/presenceStore.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import VoiceBar from '$lib/features/voice/VoiceBar.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import VoicePanel from '$lib/features/voice/VoicePanel.svelte'
 import {
   VOICE_CONNECTION_LOST_MESSAGE,
   voiceState,
 } from '$lib/features/voice/voiceStore.svelte'
+import { toastState } from '$lib/feedback/toastStore.svelte'
+import { toUserFacingError } from '$lib/feedback/userFacingError'
+import { portal } from '$lib/portal'
 import { wsClient } from '$lib/ws/client'
+import SettingsNav from './SettingsNav.svelte'
+import UserPanel from './UserPanel.svelte'
 
 type ShellMode = 'home' | 'channel' | 'dm' | 'settings' | 'admin'
 type ViewportMode = 'mobile' | 'tablet' | 'desktop'
-type MobilePanel = 'guilds' | 'channels' | 'messages' | 'members'
+type MobilePanel = 'navigation' | 'messages' | 'members'
 type QuickSwitcherSection = 'Channels' | 'DMs' | 'Guilds'
 type QuickSwitcherResult = {
   id: string
@@ -85,21 +83,32 @@ let {
   onRouteResolved,
 }: Props = $props()
 
-const routerAction = routerLink
 let shellMode = $derived(mode)
 let canAccessAdmin = $derived(isAdmin)
 let shellDisplayName = $derived(displayName)
 let shellRecoveryNudge = $derived(showRecoveryNudge)
 
+const MEMBERS_VISIBLE_KEY = 'discool-members-visible'
+
+function readMembersVisible(): boolean {
+  try {
+    return localStorage.getItem(MEMBERS_VISIBLE_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
 let viewport = $state<ViewportMode>('desktop')
 let tabletMembersVisible = $state(false)
+let desktopMembersVisible = $state(readMembersVisible())
 let mobilePanel = $state<MobilePanel>('messages')
 let mobileVoiceSheetOpen = $state(false)
 let mobileVoiceSheetHandleStartY = $state<number | null>(null)
 let guildSettingsOpen = $state(false)
 let inviteModalOpen = $state(false)
 let mainContent = $state<HTMLElement | null>(null)
-let lastFocusedPath = $state<string | null>(null)
+let lastFocusedPath: string | null = null
+let lastFocusedGuild: string | null = null
 let quickSwitcherOpen = $state(false)
 let quickSwitcherQuery = $state('')
 let quickSwitcherOpenedPath = $state<string | null>(null)
@@ -111,8 +120,6 @@ let quickSwitcherHydrating = $state(false)
 let quickSwitcherHydrationError = $state<string | null>(null)
 let quickSwitcherHydrationRequestId = $state(0)
 let wsLifecycle = $state(wsClient.getLifecycleState())
-let isTabletMembersVisible = $derived(tabletMembersVisible)
-let activeMobilePanel = $derived(mobilePanel)
 let showReconnectingStatus = $derived(wsLifecycle === 'reconnecting')
 
 const QUICK_SWITCHER_SECTION_ORDER: QuickSwitcherSection[] = [
@@ -319,9 +326,9 @@ async function hydrateQuickSwitcherChannels(): Promise<void> {
   quickSwitcherHydrating = true
   quickSwitcherHydrationError = null
   try {
-    for (const guild of guildsToHydrate) {
-      await channelState.loadChannels(guild.slug)
-    }
+    await Promise.all(
+      guildsToHydrate.map((guild) => channelState.prefetchChannels(guild.slug)),
+    )
   } catch (error) {
     if (quickSwitcherHydrationRequestId !== hydrationRequestId) return
     quickSwitcherHydrationError =
@@ -329,19 +336,7 @@ async function hydrateQuickSwitcherChannels(): Promise<void> {
         ? error.message
         : 'Failed to hydrate quick switcher channels'
   } finally {
-    const isLatestRequest =
-      quickSwitcherHydrationRequestId === hydrationRequestId
-    if (isLatestRequest && activeGuild) {
-      try {
-        await channelState.loadChannels(activeGuild)
-      } catch (error) {
-        quickSwitcherHydrationError =
-          error instanceof Error
-            ? error.message
-            : 'Failed to restore active guild channels'
-      }
-    }
-    if (isLatestRequest) {
+    if (quickSwitcherHydrationRequestId === hydrationRequestId) {
       quickSwitcherHydrating = false
     }
   }
@@ -506,7 +501,13 @@ onMount(() => {
     void dmState
       .openOrCreateDm(detail.userId)
       .then((conversation) => goto(`/dm/${conversation.dmSlug}`))
-      .catch(() => {})
+      .catch((error: unknown) => {
+        const { message } = toUserFacingError(
+          error,
+          'Could not open this conversation.',
+        )
+        toastState.show({ variant: 'error', message })
+      })
   }
   const handleOpenMessageHistoryIntent = (
     event: Event & {
@@ -612,8 +613,54 @@ let mobileVoiceQualityLabel = $derived.by(() => {
   if (mobileVoiceQuality === 'yellow') return 'Limited'
   return 'Poor'
 })
-let canOpenGuildSettings = $derived(shellMode === 'channel')
-let canOpenInvites = $derived(shellMode === 'channel')
+let activeGuildRecord = $derived(
+  shellMode === 'channel' ? guildState.bySlug(activeGuild) : null,
+)
+let activeChannelRecord = $derived(
+  shellMode === 'channel'
+    ? (channelState
+        .orderedChannelsForGuild(activeGuild)
+        .find((channel) => channel.slug === activeChannel) ?? null)
+    : null,
+)
+let activeConversation = $derived(
+  dmState.conversations.find((entry) => entry.dmSlug === activeDm) ?? null,
+)
+let showsMembers = $derived(shellMode === 'channel')
+let mobileConversationVisible = $derived(
+  mobilePanel === 'messages' || (mobilePanel === 'members' && !showsMembers),
+)
+let membersVisible = $derived(
+  showsMembers &&
+    (viewport === 'tablet' ? tabletMembersVisible : desktopMembersVisible),
+)
+let locationTitle = $derived.by(() => {
+  if (shellMode === 'channel') return activeGuildRecord?.name ?? activeGuild
+  if (shellMode === 'settings' || shellMode === 'admin') return 'Settings'
+  return 'Direct Messages'
+})
+let header = $derived.by((): { icon: IconName; title: string } => {
+  if (shellMode === 'channel') {
+    const isVoice =
+      activeChannelRecord !== null &&
+      resolveChannelType(activeChannelRecord) === 'voice'
+    return {
+      icon: isVoice ? 'volume' : 'hash',
+      title: activeChannelRecord?.name ?? activeChannel,
+    }
+  }
+  if (shellMode === 'dm') {
+    return {
+      icon: 'at',
+      title: activeConversation?.participant.displayName ?? 'Direct message',
+    }
+  }
+  if (shellMode === 'settings') return { icon: 'user', title: 'My account' }
+  if (shellMode === 'admin') {
+    return { icon: 'shield', title: 'Administration' }
+  }
+  return { icon: 'chatGroup', title: 'Direct Messages' }
+})
 let quickQueryNormalized = $derived(
   normalizeQuickSwitcherToken(quickSwitcherQuery),
 )
@@ -648,7 +695,7 @@ let quickGuildResults = $derived.by(() => {
       id: `guild:${guild.slug}`,
       section: 'Guilds',
       label: guild.name,
-      description: `/${guild.slug}`,
+      description: '',
       path: `/${guild.slug}/${channelSlug}`,
       searchTokens: [
         normalizeQuickSwitcherToken(guild.name),
@@ -673,7 +720,7 @@ let quickChannelResults = $derived.by(() => {
         id: `channel:${guild.slug}:${fallbackChannelSlug}`,
         section: 'Channels',
         label,
-        description: `${guild.name} • /${guild.slug}`,
+        description: guild.name,
         path: `/${guild.slug}/${fallbackChannelSlug}`,
         searchTokens: [
           normalizeQuickSwitcherToken(guild.name),
@@ -710,7 +757,7 @@ let quickChannelResults = $derived.by(() => {
         id: `channel:${guild.slug}:${channel.slug}`,
         section: 'Channels',
         label: `#${channelLabel}`,
-        description: `${guild.name} • /${guild.slug}`,
+        description: guild.name,
         path: `/${guild.slug}/${channel.slug}`,
         searchTokens: [
           normalizeQuickSwitcherToken(channelLabel),
@@ -789,6 +836,14 @@ function openMobilePanel(panel: MobilePanel) {
   mobilePanel = panel
 }
 
+// Tapping the entry you are already on does not navigate, so nothing would
+// bring the conversation back into view.
+function handleMobileNavigationClick(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('a[aria-current="page"]')) openMobilePanel('messages')
+}
+
 function openMobileVoiceSheet() {
   if (!showMobileVoiceControls) return
   mobileVoiceSheetOpen = true
@@ -823,8 +878,17 @@ function handleMobileVoiceSheetHandlePointerUp(event: PointerEvent) {
   }
 }
 
-function toggleTabletMembers() {
-  tabletMembersVisible = !tabletMembersVisible
+function toggleMembers() {
+  if (viewport === 'tablet') {
+    tabletMembersVisible = !tabletMembersVisible
+    return
+  }
+  desktopMembersVisible = !desktopMembersVisible
+  try {
+    localStorage.setItem(MEMBERS_VISIBLE_KEY, String(desktopMembersVisible))
+  } catch {
+    // Remembering the choice is best-effort.
+  }
 }
 
 async function handleLogout() {
@@ -862,6 +926,12 @@ async function handleCloseInviteModal() {
 
 $effect(() => {
   if (viewport !== 'tablet') tabletMembersVisible = false
+})
+
+$effect(() => {
+  void activeGuild
+  guildSettingsOpen = false
+  inviteModalOpen = false
 })
 
 $effect(() => {
@@ -924,9 +994,21 @@ $effect(() => {
 
 $effect(() => {
   if (!currentPath || currentPath === lastFocusedPath) return
+  const previousGuild = lastFocusedGuild
   lastFocusedPath = currentPath
+  lastFocusedGuild = activeGuild
+  // Picking a guild (or home) on mobile keeps the channel list open so you can
+  // choose from it; picking a channel or DM moves on to the conversation.
+  const stillBrowsing =
+    mobilePanel === 'navigation' &&
+    previousGuild !== null &&
+    activeGuild !== previousGuild &&
+    shellMode !== 'dm'
+  if (!stillBrowsing) mobilePanel = 'messages'
   onRouteResolved?.(currentPath)
   void tick().then(() => {
+    // The composer focuses itself; don't pull focus back out of it.
+    if (mainContent?.contains(document.activeElement)) return
     mainContent?.focus()
   })
 })
@@ -938,7 +1020,9 @@ $effect(() => {
     quickSwitcherInput?.focus()
     quickSwitcherInput?.select()
   })
-  void hydrateQuickSwitcherChannels()
+  // untrack: hydrating reads and writes channelState, so tracking it would
+  // re-run this effect on every response and never stop fetching.
+  untrack(() => void hydrateQuickSwitcherChannels())
 })
 
 $effect(() => {
@@ -976,92 +1060,136 @@ $effect(() => {
 
 <a
   href="#main-content"
-  class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:text-foreground focus:ring-2 focus:ring-primary"
+  class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-popover focus:px-3 focus:py-2 focus:text-sm"
 >
   Skip to content
 </a>
 
 {#if showReconnectingStatus}
   <div
-    class="fixed right-3 top-3 z-50 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground shadow"
+    class="fixed top-10 left-1/2 z-40 -translate-x-1/2 rounded-full bg-warning px-3 py-1 text-xs font-semibold text-black shadow-lg"
     data-testid="reconnecting-status"
+    role="status"
   >
     Reconnecting...
   </div>
 {/if}
 
+{#snippet guildRail()}
+  <GuildRail
+    activeGuild={activeGuild}
+    activeChannel={activeChannel}
+    mode={shellMode}
+  />
+{/snippet}
+
+{#snippet sidebar()}
+  {#if shellMode === 'channel'}
+    <!-- Keyed, like the member list: their dialogs act on the active guild, so
+         one left open must not end up pointing at a different guild. -->
+    {#key activeGuild}
+      <ChannelList
+        activeGuild={activeGuild}
+        activeChannel={activeChannel}
+        onInvitePeople={openInviteModal}
+        onOpenGuildSettings={openGuildSettings}
+      />
+    {/key}
+  {:else if shellMode === 'settings' || shellMode === 'admin'}
+    <SettingsNav
+      active={shellMode}
+      isAdmin={canAccessAdmin}
+      onLogout={() => void handleLogout()}
+    />
+  {:else}
+    <DMList activeDm={activeDm} onFindConversation={openQuickSwitcher} />
+  {/if}
+{/snippet}
+
+{#snippet memberList()}
+  {#key activeGuild}
+    <MemberList activeGuild={activeGuild} />
+  {/key}
+{/snippet}
+
+{#snippet userPanel()}
+  <UserPanel
+    displayName={shellDisplayName}
+    connection={wsLifecycle}
+    onOpenSettings={() => void handleOpenSettings()}
+  />
+{/snippet}
+
+{#snippet messageArea(showVoiceControls: boolean, visible: boolean)}
+  <MessageArea
+    mode={shellMode}
+    activeGuild={activeGuild}
+    activeChannel={activeChannel}
+    activeDm={activeDm}
+    displayName={shellDisplayName}
+    isAdmin={canAccessAdmin}
+    showRecoveryNudge={shellRecoveryNudge}
+    showVoiceControls={showVoiceControls}
+    visible={visible}
+    onOpenSettings={handleOpenSettings}
+    onDismissRecoveryNudge={handleDismissRecoveryNudge}
+  />
+{/snippet}
+
+{#snippet headerTitle()}
+  <Icon name={header.icon} class="size-6 text-muted-foreground" />
+  <h1 class="truncate text-base font-semibold text-heading">{header.title}</h1>
+{/snippet}
+
+{#snippet mobileTab(panel: MobilePanel, icon: IconName, label: string)}
+  <button
+    type="button"
+    class={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-lg text-[11px] font-medium ${
+      mobilePanel === panel ? 'text-heading' : 'text-muted-foreground'
+    }`}
+    aria-pressed={mobilePanel === panel}
+    onclick={() => openMobilePanel(panel)}
+  >
+    <Icon name={icon} />
+    {label}
+  </button>
+{/snippet}
+
 {#if viewport === 'mobile'}
-  <div class="flex min-h-screen flex-col bg-background">
-    <header class="border-b border-border px-3 py-2">
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-sm font-semibold text-foreground">Discool</span>
-        <div class="flex items-center gap-2">
-          <a
-            class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
-            href="/"
-            use:routerAction
-          >
-            Home
-          </a>
-          {#if canAccessAdmin}
-            <a
-              class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
-              href="/admin"
-              use:routerAction
-            >
-              Admin
-            </a>
-          {/if}
-          <a
-            class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
-            href="/settings"
-            use:routerAction
-          >
-            Settings
-          </a>
-          {#if canOpenInvites}
-            <button
-              type="button"
-              class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
-              onclick={openInviteModal}
-            >
-              Invite people
-            </button>
-          {/if}
-          {#if canOpenGuildSettings}
-            <button
-              type="button"
-              class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
-              onclick={openGuildSettings}
-            >
-              Guild settings
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-2 py-1 text-xs font-medium text-destructive-foreground"
-            onclick={() => void handleLogout()}
-          >
-            Log out
-          </button>
+  <div class="flex h-dvh flex-col overflow-hidden bg-background">
+    {#if mobilePanel === 'navigation'}
+      <div
+        class="flex min-h-0 flex-1 bg-rail"
+        role="presentation"
+        onclick={handleMobileNavigationClick}
+      >
+        <div class="w-[72px] shrink-0">{@render guildRail()}</div>
+        <div class="flex min-w-0 flex-1 flex-col rounded-tl-lg border-t border-l">
+          <div class="min-h-0 flex-1">{@render sidebar()}</div>
+          <div class="p-2">{@render userPanel()}</div>
         </div>
       </div>
-    </header>
+    {:else}
+      <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+        {@render headerTitle()}
+      </header>
+    {/if}
 
     <main
       id="main-content"
       tabindex="-1"
       bind:this={mainContent}
+      hidden={mobilePanel === 'navigation'}
       class="flex min-h-0 flex-1 flex-col overflow-hidden outline-none"
     >
       {#if showMobileVoiceControls}
         <div
-          class="border-b border-border px-2 pb-2 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)]"
+          class="border-b px-2 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] pb-2"
           data-testid="mobile-voice-bar-container"
         >
           <VoiceBar
-            guildName={activeGuild}
-            channelName={activeChannel}
+            guildName={activeGuildRecord?.name ?? activeGuild}
+            channelName={activeChannelRecord?.name ?? activeChannel}
             connectionState={voiceConnectionState}
             variant="mobile"
             isMuted={voiceState.isMuted}
@@ -1076,82 +1204,39 @@ $effect(() => {
         </div>
       {/if}
 
-      <div class="min-h-0 flex-1 overflow-auto">
-        {#if activeMobilePanel === 'guilds'}
-          <GuildRail
-            activeGuild={activeGuild}
-            activeChannel={activeChannel}
-            activeDm={activeDm}
-            mode={shellMode}
-          />
-        {:else if activeMobilePanel === 'channels'}
-          <ChannelList activeGuild={activeGuild} activeChannel={activeChannel} />
-        {:else if activeMobilePanel === 'members'}
-          <MemberList activeGuild={activeGuild} />
-        {:else}
-          <MessageArea
-            mode={shellMode}
-            activeGuild={activeGuild}
-            activeChannel={activeChannel}
-            activeDm={activeDm}
-            displayName={shellDisplayName}
-            isAdmin={canAccessAdmin}
-            showRecoveryNudge={shellRecoveryNudge}
-            showVoiceControls={false}
-            onOpenSettings={handleOpenSettings}
-            onDismissRecoveryNudge={handleDismissRecoveryNudge}
-          />
+      <div class="min-h-0 flex-1 overflow-hidden">
+        {#if mobilePanel === 'members' && showsMembers}
+          {@render memberList()}
         {/if}
+        <!-- Hidden rather than removed, to keep drafts and running uploads. -->
+        <div class="h-full" hidden={!mobileConversationVisible}>
+          {@render messageArea(false, mobileConversationVisible)}
+        </div>
       </div>
     </main>
 
     <nav
-      class="grid grid-cols-4 gap-1 border-t border-border bg-card p-2"
+      class={`grid gap-1 border-t bg-rail px-2 pb-[env(safe-area-inset-bottom,0px)] ${
+        showsMembers ? 'grid-cols-3' : 'grid-cols-2'
+      }`}
       aria-label="Mobile shell navigation"
     >
-      <button
-        type="button"
-        class="rounded-md px-2 py-2 text-xs font-medium text-foreground hover:bg-muted"
-        onclick={() => openMobilePanel('guilds')}
-        aria-label="Guilds"
-      >
-        Guilds
-      </button>
-      <button
-        type="button"
-        class="rounded-md px-2 py-2 text-xs font-medium text-foreground hover:bg-muted"
-        onclick={() => openMobilePanel('channels')}
-        aria-label="Channels"
-      >
-        Channels
-      </button>
-      <button
-        type="button"
-        class="rounded-md px-2 py-2 text-xs font-medium text-foreground hover:bg-muted"
-        onclick={() => openMobilePanel('messages')}
-        aria-label="Messages"
-      >
-        Messages
-      </button>
-      <button
-        type="button"
-        class="rounded-md px-2 py-2 text-xs font-medium text-foreground hover:bg-muted"
-        onclick={() => openMobilePanel('members')}
-        aria-label="Members"
-      >
-        Members
-      </button>
+      {@render mobileTab('navigation', 'chatGroup', 'Channels')}
+      {@render mobileTab('messages', 'chat', 'Messages')}
+      {#if showsMembers}
+        {@render mobileTab('members', 'members', 'Members')}
+      {/if}
     </nav>
 
     {#if showMobileVoiceControls && mobileVoiceSheetOpen}
       <div
-        class="fixed inset-0 z-30 bg-black/40"
+        class="fixed inset-0 z-30 bg-black/60"
         data-testid="mobile-voice-sheet-backdrop"
         role="presentation"
         onpointerdown={closeMobileVoiceSheet}
       ></div>
       <div
-        class="fixed inset-x-0 bottom-0 z-40 max-h-[85vh] overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl"
+        class="fixed inset-x-0 bottom-0 z-40 max-h-[85dvh] overflow-hidden rounded-t-2xl border-t bg-popover shadow-2xl"
         role="dialog"
         tabindex="-1"
         aria-modal="true"
@@ -1159,49 +1244,49 @@ $effect(() => {
         data-testid="mobile-voice-sheet"
         onkeydown={handleMobileVoiceSheetKeydown}
       >
-        <div class="space-y-4 px-4 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] pt-3">
-          <div class="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              class="mx-auto h-12 w-12 touch-manipulation rounded-full text-muted-foreground"
-              aria-label="Swipe down to close voice controls"
-              data-testid="mobile-voice-sheet-handle"
-              onpointerdown={handleMobileVoiceSheetHandlePointerDown}
-              onpointerup={handleMobileVoiceSheetHandlePointerUp}
-              onpointercancel={handleMobileVoiceSheetHandlePointerCancel}
+        <div class="space-y-4 px-4 pt-1 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)]">
+          <button
+            type="button"
+            class="mx-auto flex h-8 w-24 touch-none items-center justify-center"
+            aria-label="Swipe down to close voice controls"
+            data-testid="mobile-voice-sheet-handle"
+            onpointerdown={handleMobileVoiceSheetHandlePointerDown}
+            onpointerup={handleMobileVoiceSheetHandlePointerUp}
+            onpointercancel={handleMobileVoiceSheetHandlePointerCancel}
+          >
+            <span class="block h-1 w-10 rounded-full bg-white/25"></span>
+          </button>
+
+          <div class="flex items-center gap-2">
+            <Icon name="volume" class="size-5 text-muted-foreground" />
+            <p class="min-w-0 flex-1 truncate font-semibold text-heading">
+              {activeChannelRecord?.name ?? activeChannel}
+            </p>
+            <span
+              class={`size-2.5 rounded-full ${mobileVoiceQuality === 'green' ? 'bg-positive' : mobileVoiceQuality === 'yellow' ? 'bg-warning' : 'bg-destructive'}`}
+              data-testid="mobile-voice-sheet-quality-dot"
+              data-quality={mobileVoiceQuality}
+            ></span>
+            <span
+              class="text-xs text-muted-foreground"
+              data-testid="mobile-voice-sheet-quality-label"
             >
-              <span class="mx-auto block h-1.5 w-12 rounded-full bg-muted"></span>
-            </button>
+              {mobileVoiceQualityLabel}
+            </span>
             <button
               type="button"
-              class="inline-flex h-12 w-12 items-center justify-center rounded-md border border-border bg-background text-foreground hover:bg-muted"
+              class="icon-btn"
               aria-label="Close voice controls"
               data-testid="mobile-voice-sheet-close"
               onclick={closeMobileVoiceSheet}
             >
-              ✕
+              <Icon name="close" />
             </button>
-          </div>
-
-          <div class="flex items-center justify-between gap-2">
-            <p class="truncate text-sm font-semibold text-foreground">
-              #{activeChannel}
-            </p>
-            <div class="flex items-center gap-2 text-xs text-muted-foreground">
-              <span
-                class={`h-2.5 w-2.5 rounded-full ${mobileVoiceQuality === 'green' ? 'bg-emerald-500' : mobileVoiceQuality === 'yellow' ? 'bg-amber-400' : 'bg-destructive'}`}
-                data-testid="mobile-voice-sheet-quality-dot"
-                data-quality={mobileVoiceQuality}
-              ></span>
-              <span data-testid="mobile-voice-sheet-quality-label">
-                {mobileVoiceQualityLabel}
-              </span>
-            </div>
           </div>
 
           {#if voiceStatusMessage}
             <p
-              class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              class="notice notice-error"
               data-testid="mobile-voice-sheet-status"
               aria-live={voiceConnectionState === 'failed' ? 'assertive' : 'polite'}
             >
@@ -1209,38 +1294,38 @@ $effect(() => {
             </p>
           {/if}
 
-          <div class="flex items-center justify-center gap-2">
+          <div class="flex items-center justify-center gap-4">
             <button
               type="button"
-              class={`inline-flex h-16 w-16 items-center justify-center rounded-full border text-2xl hover:bg-muted ${voiceState.isMuted ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-border bg-background text-foreground'}`}
+              class={`inline-flex size-14 items-center justify-center rounded-full ${voiceState.isMuted ? 'bg-destructive/25 text-danger' : 'bg-muted text-heading'}`}
               aria-label={voiceState.isMuted ? 'Unmute microphone' : 'Mute microphone'}
               data-testid="mobile-voice-sheet-mute"
               onclick={() => voiceState.toggleMute()}
             >
-              {voiceState.isMuted ? '🎤✕' : '🎤'}
+              <Icon name={voiceState.isMuted ? 'micOff' : 'mic'} class="size-7" />
             </button>
             <button
               type="button"
-              class={`inline-flex h-16 w-16 items-center justify-center rounded-full border text-2xl hover:bg-muted ${voiceState.isDeafened ? 'border-amber-500/40 bg-amber-500/10 text-amber-200' : 'border-border bg-background text-foreground'}`}
+              class={`inline-flex size-14 items-center justify-center rounded-full ${voiceState.isDeafened ? 'bg-destructive/25 text-danger' : 'bg-muted text-heading'}`}
               aria-label={voiceState.isDeafened ? 'Undeafen audio' : 'Deafen audio'}
               data-testid="mobile-voice-sheet-deafen"
               onclick={() => voiceState.toggleDeafen()}
             >
-              {voiceState.isDeafened ? '🎧✕' : '🎧'}
+              <Icon name={voiceState.isDeafened ? 'headphonesOff' : 'headphones'} class="size-7" />
             </button>
             <button
               type="button"
-              class="inline-flex h-16 w-16 items-center justify-center rounded-full border border-fire/40 bg-fire text-2xl text-fire-foreground hover:opacity-90"
+              class="inline-flex size-14 items-center justify-center rounded-full bg-destructive text-white"
               aria-label="Disconnect from voice channel"
               data-testid="mobile-voice-sheet-disconnect"
               onclick={() => voiceState.disconnect()}
             >
-              📞
+              <Icon name="phoneHangup" class="size-7" />
             </button>
           </div>
 
           <VoicePanel
-            channelName={activeChannel}
+            channelName={activeChannelRecord?.name ?? activeChannel}
             participants={activeVoiceParticipants}
             variant="mobile-sheet"
             onParticipantVolumeChange={(participantUserId, volumePercent) => {
@@ -1252,142 +1337,101 @@ $effect(() => {
     {/if}
   </div>
 {:else}
-  <div class="relative flex min-h-screen bg-background">
-    <aside class="w-[72px] shrink-0">
-      <GuildRail
-        activeGuild={activeGuild}
-        activeChannel={activeChannel}
-        activeDm={activeDm}
-        mode={shellMode}
-      />
-    </aside>
-    <aside class="w-[240px] shrink-0">
-      <ChannelList activeGuild={activeGuild} activeChannel={activeChannel} />
-    </aside>
-
-    <main
-      id="main-content"
-      tabindex="-1"
-      bind:this={mainContent}
-      class="flex min-w-0 flex-1 flex-col outline-none"
+  <div class="flex h-dvh flex-col overflow-hidden bg-rail">
+    <div
+      class="flex h-8 shrink-0 items-center justify-center gap-2 px-4 text-sm font-medium"
+      data-testid="title-bar"
     >
-      <header class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <p class="text-sm text-muted-foreground">
-          {#if shellMode === 'dm' && activeDm}
-            DM / {activeDm}
-          {:else if activeGuild && activeChannel}
-            {activeGuild} / {activeChannel}
-          {:else if shellMode === 'settings'}
-            Settings
-          {:else if shellMode === 'admin'}
-            Administration
-          {:else if shellMode === 'dm'}
-            Direct Messages
-          {:else}
-            Home
-          {/if}
-        </p>
-        <div class="flex items-center gap-2">
-          {#if viewport === 'tablet'}
-            <button
-              type="button"
-              class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-              onclick={toggleTabletMembers}
-              aria-label="Toggle members"
-            >
-              Members
-            </button>
-          {/if}
-          <a
-            class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-            href="/"
-            use:routerAction
-          >
-            Home
-          </a>
-          {#if canAccessAdmin}
-            <a
-              class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-              href="/admin"
-              use:routerAction
-            >
-              Admin
-            </a>
-          {/if}
-          <a
-            class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-            href="/settings"
-            use:routerAction
-          >
-            Settings
-          </a>
-          {#if canOpenInvites}
-            <button
-              type="button"
-              class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-              onclick={openInviteModal}
-            >
-              Invite people
-            </button>
-          {/if}
-          {#if canOpenGuildSettings}
-            <button
-              type="button"
-              class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
-              onclick={openGuildSettings}
-            >
-              Guild settings
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="rounded-md bg-destructive px-3 py-2 text-xs font-medium text-destructive-foreground"
-            onclick={() => void handleLogout()}
-          >
-            Log out
-          </button>
-        </div>
-      </header>
-
-      <div class="min-h-0 flex-1 overflow-auto">
-        <MessageArea
-          mode={shellMode}
-          activeGuild={activeGuild}
-          activeChannel={activeChannel}
-          activeDm={activeDm}
-          displayName={shellDisplayName}
-          isAdmin={canAccessAdmin}
-          showRecoveryNudge={shellRecoveryNudge}
-          onOpenSettings={handleOpenSettings}
-          onDismissRecoveryNudge={handleDismissRecoveryNudge}
+      {#if activeGuildRecord?.iconUrl}
+        <MediaImage
+          src={activeGuildRecord.iconUrl}
+          alt=""
+          class="size-4 rounded-sm object-cover"
         />
-      </div>
-    </main>
+      {/if}
+      <span class="truncate">{locationTitle}</span>
+    </div>
 
-    {#if viewport === 'desktop'}
-      <aside class="w-[240px] shrink-0 border-l border-border">
-        <MemberList activeGuild={activeGuild} />
-      </aside>
-    {:else if isTabletMembersVisible}
-      <aside
-        class="absolute inset-y-0 right-0 z-10 w-[240px] border-l border-border bg-card shadow-2xl"
-        data-testid="tablet-member-list"
-      >
-        <MemberList activeGuild={activeGuild} />
-      </aside>
-    {/if}
+    <div class="flex min-h-0 flex-1">
+      <div class="relative flex w-[312px] shrink-0 xl:w-[372px]">
+        <div class="w-[72px] shrink-0 pb-[72px]">{@render guildRail()}</div>
+        <div class="min-w-0 flex-1 rounded-tl-lg border-t border-l pb-[72px]">
+          {@render sidebar()}
+        </div>
+        <div class="absolute inset-x-2 bottom-2">{@render userPanel()}</div>
+      </div>
+
+      <div class="relative flex min-w-0 flex-1 flex-col border-t border-l bg-background">
+        <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+          {@render headerTitle()}
+          <div class="ml-auto flex items-center gap-2 pl-4">
+            {#if showsMembers}
+              <button
+                type="button"
+                class={`icon-btn ${membersVisible ? 'text-heading' : ''}`}
+                onclick={toggleMembers}
+                aria-label="Toggle members"
+                aria-pressed={membersVisible}
+                title={membersVisible ? 'Hide member list' : 'Show member list'}
+              >
+                <Icon name="members" class="size-6" />
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="flex h-8 w-44 items-center gap-2 rounded-lg border bg-well px-2 text-left text-sm text-muted-foreground hover:text-foreground lg:w-60"
+              onclick={openQuickSwitcher}
+              aria-label="Find a channel, conversation or guild"
+              aria-keyshortcuts="Control+K"
+            >
+              <span class="min-w-0 flex-1 truncate">Jump to…</span>
+              <kbd class="font-sans text-xs">Ctrl K</kbd>
+              <Icon name="search" class="size-4" />
+            </button>
+          </div>
+        </header>
+
+        <div class="flex min-h-0 flex-1">
+          <main
+            id="main-content"
+            tabindex="-1"
+            bind:this={mainContent}
+            class="min-w-0 flex-1 overflow-hidden outline-none"
+          >
+            {@render messageArea(true, true)}
+          </main>
+
+          {#if membersVisible && viewport === 'desktop'}
+            <aside class="w-[240px] shrink-0 border-l">
+              {@render memberList()}
+            </aside>
+          {:else if membersVisible}
+            <aside
+              class="absolute top-12 right-0 bottom-0 z-10 w-[240px] border-l bg-background shadow-2xl"
+              data-testid="tablet-member-list"
+            >
+              {@render memberList()}
+            </aside>
+          {/if}
+        </div>
+      </div>
+    </div>
   </div>
 {/if}
 
 {#if quickSwitcherOpen}
   <div
-    class="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+    {@attach portal}
+    class="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-[18vh]"
     role="presentation"
     data-testid="quick-switcher-overlay"
+    onpointerdown={(event) => {
+      if (event.target === event.currentTarget) closeQuickSwitcher()
+    }}
   >
     <div
       bind:this={quickSwitcherDialog}
-      class="w-full max-w-xl rounded-lg border border-border bg-card p-3 shadow-2xl"
+      class="w-full max-w-xl rounded-xl border bg-popover p-4 shadow-2xl"
       role="dialog"
       tabindex="-1"
       aria-modal="true"
@@ -1396,14 +1440,15 @@ $effect(() => {
       onkeydown={handleQuickSwitcherKeydown}
     >
       <h2 id="quick-switcher-title" class="sr-only">Quick switcher</h2>
-      <div class="mb-2 flex items-center gap-2">
+      <div class="flex items-center gap-2">
         <input
           bind:this={quickSwitcherInput}
           type="text"
-          class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          placeholder="Jump to guilds, channels, or DMs…"
+          class="field h-12 text-lg"
+          placeholder="Where would you like to go?"
           bind:value={quickSwitcherQuery}
           role="combobox"
+          aria-label="Search channels, conversations and guilds"
           aria-expanded="true"
           aria-controls="quick-switcher-results"
           aria-activedescendant={
@@ -1415,26 +1460,29 @@ $effect(() => {
         />
         <button
           type="button"
-          class="rounded-md bg-muted px-2 py-2 text-xs text-foreground"
+          class="icon-btn"
+          aria-label="Close"
           onclick={() => closeQuickSwitcher()}
         >
-          Close
+          <Icon name="close" />
         </button>
       </div>
       <ul
         id="quick-switcher-results"
-        class="max-h-72 overflow-y-auto"
+        class="mt-2 max-h-80 overflow-y-auto"
         role="listbox"
         aria-label="Quick switcher results"
         data-testid="quick-switcher-results"
       >
         {#if quickSwitcherGroupedResults.length === 0}
-          <li class="px-2 py-2 text-sm text-muted-foreground">No matches</li>
+          <li class="px-2 py-6 text-center text-sm text-muted-foreground">
+            No matches
+          </li>
         {:else}
           {#each quickSwitcherGroupedResults as group (group.section)}
             <li
               role="presentation"
-              class="px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+              class="px-2 pt-3 pb-1 text-xs font-semibold text-muted-foreground"
             >
               {group.section}
             </li>
@@ -1445,10 +1493,10 @@ $effect(() => {
                   type="button"
                   role="option"
                   aria-selected={quickSwitcherActiveIndex === result.selectionIndex}
-                  class={`flex w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm text-foreground ${
+                  class={`flex h-9 w-full items-center gap-3 rounded-lg px-2 text-left text-base ${
                     quickSwitcherActiveIndex === result.selectionIndex
-                      ? 'bg-muted'
-                      : 'hover:bg-muted'
+                      ? 'bg-white/10 text-heading'
+                      : ''
                   }`}
                   onclick={() => void handleQuickSwitcherPick(result.path)}
                   onmousemove={() => {
@@ -1459,9 +1507,9 @@ $effect(() => {
                   }}
                   data-testid={`quick-switcher-result-${result.id}`}
                 >
-                  <span class="min-w-0 flex-1 truncate">{result.label}</span>
-                  <span class="ml-2 shrink-0 text-[11px] uppercase tracking-wide text-muted-foreground">
-                    {result.section}
+                  <span class="min-w-0 shrink truncate">{result.label}</span>
+                  <span class="ml-auto truncate text-xs text-muted-foreground">
+                    {result.description}
                   </span>
                 </button>
               </li>
@@ -1472,7 +1520,7 @@ $effect(() => {
       {#if quickSwitcherHydrating}
         <p class="mt-2 px-2 text-xs text-muted-foreground">Loading channels…</p>
       {:else if quickSwitcherHydrationError}
-        <p class="mt-2 px-2 text-xs text-destructive">
+        <p class="mt-2 px-2 text-xs text-danger">
           {quickSwitcherHydrationError}
         </p>
       {/if}

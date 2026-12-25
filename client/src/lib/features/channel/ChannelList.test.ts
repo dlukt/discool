@@ -384,12 +384,13 @@ describe('ChannelList', () => {
   })
 
   it('opens create dialog and validates required channel name on blur', async () => {
-    const { getByLabelText, findByText } = render(ChannelList, {
+    const { getByLabelText, getByRole, findByText } = render(ChannelList, {
       activeGuild: 'lobby',
       activeChannel: 'general',
     })
 
-    await fireEvent.click(getByLabelText('Create channel'))
+    await fireEvent.click(getByRole('button', { name: /^Guild menu for/ }))
+    await fireEvent.click(getByRole('menuitem', { name: 'Create channel' }))
     const nameInput = getByLabelText('Channel name')
     await fireEvent.input(nameInput, { target: { value: '   ' } })
     await fireEvent.blur(nameInput)
@@ -398,12 +399,13 @@ describe('ChannelList', () => {
   })
 
   it('creates a voice channel with type selector + form submit', async () => {
-    const { getByLabelText, getByRole } = render(ChannelList, {
+    const { getByRole } = render(ChannelList, {
       activeGuild: 'lobby',
       activeChannel: 'general',
     })
 
-    await fireEvent.click(getByLabelText('Create channel'))
+    await fireEvent.click(getByRole('button', { name: /^Guild menu for/ }))
+    await fireEvent.click(getByRole('menuitem', { name: 'Create channel' }))
     const dialog = getByRole('dialog', { name: 'Create channel' })
 
     await fireEvent.input(within(dialog).getByLabelText('Channel name'), {
@@ -429,8 +431,14 @@ describe('ChannelList', () => {
       activeChannel: 'general',
     })
 
-    expect(getByTestId('channel-icon-general')).toHaveTextContent('#')
-    expect(getByTestId('channel-icon-team-voice')).toHaveTextContent('🔊')
+    expect(getByTestId('channel-icon-general')).toHaveAttribute(
+      'data-icon',
+      'hash',
+    )
+    expect(getByTestId('channel-icon-team-voice')).toHaveAttribute(
+      'data-icon',
+      'volume',
+    )
   })
 
   it('renders voice participant avatars, overflow chip, count, and occupancy aria text', () => {
@@ -719,6 +727,27 @@ describe('ChannelList', () => {
         1,
       )
     })
+  })
+
+  it('moves a channel once when dropped on another channel', async () => {
+    const { getByTestId } = render(ChannelList, {
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+    })
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+    }
+
+    await fireEvent.dragStart(getByTestId('channel-item-team-voice'), {
+      dataTransfer,
+    })
+    await fireEvent.drop(getByTestId('channel-item-general'), { dataTransfer })
+
+    // The category behind the channel accepts drops too; reaching it as well
+    // would immediately move the channel again, to the end of the list.
+    expect(channelState.moveChannel).toHaveBeenCalledTimes(1)
   })
 
   it('renders channel permission overrides and persists tri-state selections', async () => {

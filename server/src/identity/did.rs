@@ -22,7 +22,6 @@ pub fn parse_did_key(did: &str) -> Result<[u8; 32], DidError> {
         .map_err(|_| DidError::InvalidMultibase)?;
 
     let payload = decoded
-        .as_slice()
         .strip_prefix(&[0xed, 0x01])
         .ok_or(DidError::InvalidMulticodec)?;
 

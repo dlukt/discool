@@ -1,5 +1,8 @@
 <script lang="ts">
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+
 import { ApiError } from '$lib/api'
+import Modal from '$lib/components/Modal.svelte'
 
 import { createInvite, listInvites, revokeInvite } from './guildApi'
 import { guildState } from './guildStore.svelte'
@@ -143,130 +146,114 @@ $effect(() => {
 </script>
 
 {#if open}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-    role="presentation"
+  <Modal
+    title="Invite people"
+    description={guild ? `Share a link to ${guild.name}` : undefined}
+    size="md"
+    closeLabel="Close invite modal"
+    onclose={() => void handleClose()}
   >
-    <div
-      class="w-full max-w-2xl rounded-lg border border-border bg-card p-6 shadow-2xl"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Invite people"
-    >
-      <header class="mb-4 flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Invite people</h2>
-        <button
-          type="button"
-          class="rounded-md bg-muted px-3 py-1 text-sm text-foreground hover:opacity-90"
-          onclick={() => void handleClose()}
-          aria-label="Close invite modal"
-        >
-          Close
-        </button>
-      </header>
-
-      {#if !guild}
-        <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Guild not found.
-        </p>
-      {:else if !canManageInvites}
-        <p class="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-          Only guild owners can manage invites.
+    {#if !guild}
+      <p class="notice notice-error">
+        Guild not found.
+      </p>
+    {:else if !canManageInvites}
+      <p class="notice notice-error">
+        Only guild owners can manage invites.
+      </p>
+    {:else}
+      {#if statusMessage}
+        <p class="notice notice-success mb-3" aria-live="polite">
+          {statusMessage}
         </p>
       {:else}
-        {#if statusMessage}
-          <p class="mb-3 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-300" aria-live="polite">
-            {statusMessage}
-          </p>
-        {:else}
-          <p class="sr-only" aria-live="polite"></p>
-        {/if}
-
-        {#if errorMessage}
-          <p class="mb-3 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
-            {errorMessage}
-          </p>
-        {/if}
-
-        <div class="mb-4 flex flex-wrap items-end gap-3 rounded-md border border-border bg-background p-3">
-          <div class="space-y-1">
-            <label for="invite-type" class="text-sm font-medium">Invite type</label>
-            <select
-              id="invite-type"
-              class="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              bind:value={inviteType}
-            >
-              <option value="reusable">Reusable</option>
-              <option value="single_use">Single-use</option>
-            </select>
-          </div>
-          <button
-            type="button"
-            class="inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-            onclick={() => void handleGenerateInvite()}
-            disabled={generating}
-          >
-            {generating ? 'Generating...' : 'Generate invite'}
-          </button>
-        </div>
-
-        <section class="space-y-2" aria-label="Active invites">
-          <h3 class="text-sm font-semibold text-foreground">Active invites</h3>
-          {#if loading}
-            <p class="text-sm text-muted-foreground">Loading invites...</p>
-          {:else if invites.length === 0}
-            <p class="text-sm text-muted-foreground">No active invites yet.</p>
-          {:else}
-            <ul class="space-y-2">
-              {#each invites as invite (invite.code)}
-                <li
-                  class="rounded-md border border-border bg-background p-3"
-                  data-testid={`invite-card-${invite.code}`}
-                >
-                  <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      {invite.type === 'single_use' ? 'Single-use' : 'Reusable'}
-                    </span>
-                    <span class="text-xs text-muted-foreground">
-                      {formatInviteDate(invite.createdAt)}
-                    </span>
-                  </div>
-                  <p class="mb-2 truncate text-xs text-foreground">{toInviteLink(invite)}</p>
-                  <div class="mb-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    <span>Created by {invite.creatorUsername}</span>
-                    {#if invite.type === 'single_use'}
-                      <span>
-                        {#if invite.usesRemaining > 0}
-                          {invite.usesRemaining} use remaining
-                        {:else}
-                          Invalid
-                        {/if}
-                      </span>
-                    {/if}
-                  </div>
-                  <div class="flex gap-2">
-                    <button
-                      type="button"
-                      class="rounded-md bg-muted px-3 py-1 text-xs font-medium text-foreground hover:opacity-90"
-                      onclick={() => void handleCopyInvite(invite)}
-                    >
-                      Copy
-                    </button>
-                    <button
-                      type="button"
-                      class="rounded-md bg-destructive px-3 py-1 text-xs font-medium text-destructive-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-                      onclick={() => void handleRevokeInvite(invite)}
-                      disabled={revokingCode === invite.code}
-                    >
-                      {revokingCode === invite.code ? 'Revoking...' : 'Revoke'}
-                    </button>
-                  </div>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        </section>
+        <p class="sr-only" aria-live="polite"></p>
       {/if}
-    </div>
-  </div>
+
+      {#if errorMessage}
+        <p class="notice notice-error mb-3" role="alert">
+          {errorMessage}
+        </p>
+      {/if}
+
+      <div class="mb-6 flex items-end gap-3">
+        <div class="space-y-1">
+          <label for="invite-type" class="text-sm font-medium">Invite type</label>
+          <select
+            id="invite-type"
+            class="field"
+            bind:value={inviteType}
+          >
+            <option value="reusable">Reusable</option>
+            <option value="single_use">Single-use</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          class="btn btn-primary"
+          onclick={() => void handleGenerateInvite()}
+          disabled={generating}
+        >
+          {generating ? 'Generating...' : 'Generate invite'}
+        </button>
+      </div>
+
+      <section class="space-y-2" aria-label="Active invites">
+        <h3 class="text-sm font-medium text-muted-foreground">Active invites</h3>
+        {#if loading}
+          <p class="text-sm text-muted-foreground">Loading invites...</p>
+        {:else if invites.length === 0}
+          <p class="text-sm text-muted-foreground">No active invites yet.</p>
+        {:else}
+          <ul class="space-y-2">
+            {#each invites as invite (invite.code)}
+              <li
+                class="rounded-lg bg-background p-3"
+                data-testid={`invite-card-${invite.code}`}
+              >
+                <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span class="rounded bg-muted px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {invite.type === 'single_use' ? 'Single-use' : 'Reusable'}
+                  </span>
+                  <span class="text-xs text-muted-foreground">
+                    {formatInviteDate(invite.createdAt)}
+                  </span>
+                </div>
+                <p class="mb-2 truncate text-xs text-foreground">{toInviteLink(invite)}</p>
+                <div class="mb-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  <span>Created by {invite.creatorUsername}</span>
+                  {#if invite.type === 'single_use'}
+                    <span>
+                      {#if invite.usesRemaining > 0}
+                        {invite.usesRemaining} use remaining
+                      {:else}
+                        Invalid
+                      {/if}
+                    </span>
+                  {/if}
+                </div>
+                <div class="flex gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    onclick={() => void handleCopyInvite(invite)}
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    onclick={() => void handleRevokeInvite(invite)}
+                    disabled={revokingCode === invite.code}
+                  >
+                    {revokingCode === invite.code ? 'Revoking...' : 'Revoke'}
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {/if}
+  </Modal>
 {/if}

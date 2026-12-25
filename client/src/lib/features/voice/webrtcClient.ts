@@ -128,7 +128,7 @@ export class VoiceWebRtcClient {
   async addRemoteCandidate(candidate: RTCIceCandidateInit): Promise<void> {
     if (!candidate.candidate?.trim()) return
     const connection = this.peerConnection
-    if (!connection || !connection.remoteDescription) {
+    if (!connection?.remoteDescription) {
       this.pendingRemoteCandidates.push(candidate)
       return
     }
