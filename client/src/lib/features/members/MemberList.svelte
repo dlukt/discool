@@ -9,10 +9,6 @@ import type { IconName } from '$lib/components/icons'
 import Modal from '$lib/components/Modal.svelte'
 import Popover from '$lib/components/Popover.svelte'
 import { guildState } from '$lib/features/guild/guildStore.svelte'
-import {
-  ALL_ROLE_PERMISSIONS_BITFLAG,
-  GUILD_PERMISSION_CATALOG,
-} from '$lib/features/guild/permissions'
 import type {
   GuildMember,
   GuildRole,
@@ -159,22 +155,16 @@ let membersWithPresence = $derived.by(() => {
 })
 
 let currentUserId = $derived(identityState.session?.user.id ?? null)
-let currentViewer = $derived(
-  currentUserId
-    ? (membersWithPresence.find((member) => member.userId === currentUserId) ??
-        null)
-    : null,
-)
-let viewerPermissionBitflag = $derived(
-  currentViewer ? effectivePermissionBitflag(currentViewer) : 0,
-)
 let moderationActions = $derived(
-  MODERATION_ACTIONS.filter((action) => viewerHasPermission(action.permission)),
+  MODERATION_ACTIONS.filter((action) =>
+    guildState.can(activeGuild, action.permission),
+  ),
 )
 let canViewUserMessageHistory = $derived(
-  viewerHasPermission('MANAGE_MESSAGES') || viewerHasPermission('KICK_MEMBERS'),
+  guildState.can(activeGuild, 'MANAGE_MESSAGES') ||
+    guildState.can(activeGuild, 'KICK_MEMBERS'),
 )
-let canViewModerationLog = $derived(viewerHasPermission('VIEW_MOD_LOG'))
+let canViewModerationLog = $derived(guildState.can(activeGuild, 'VIEW_MOD_LOG'))
 
 let groupedMembers = $derived.by(() => {
   const grouped = new Map<string, MemberGroup>()
@@ -424,36 +414,6 @@ function groupForMember(member: GuildMember): {
     color: '#99aab5',
     position: 2_147_483_647,
   }
-}
-
-function effectivePermissionBitflag(member: GuildMember): number {
-  if (member.isOwner) return ALL_ROLE_PERMISSIONS_BITFLAG
-
-  const defaultRole =
-    roles.find((role) => role.isDefault) ??
-    roles.find((role) => role.name === '@everyone')
-  let effective = defaultRole?.permissionsBitflag ?? 0
-
-  for (const roleId of member.roleIds) {
-    const role = roles.find((candidate) => candidate.id === roleId)
-    if (!role) continue
-    effective |= role.permissionsBitflag
-  }
-
-  return effective
-}
-
-function permissionMask(permission: ModerationPermission): number {
-  return (
-    GUILD_PERMISSION_CATALOG.find((entry) => entry.key === permission)?.mask ??
-    0
-  )
-}
-
-function viewerHasPermission(permission: ModerationPermission): boolean {
-  if (currentViewer?.isOwner) return true
-  const mask = permissionMask(permission)
-  return mask !== 0 && (viewerPermissionBitflag & mask) === mask
 }
 
 function canAssignRoles(member: GuildMember): boolean {

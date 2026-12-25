@@ -7,7 +7,6 @@ const {
   replace,
   guildState,
   channelState,
-  identityState,
   voiceState,
   setVoiceParticipants,
   clearVoiceParticipants,
@@ -30,7 +29,7 @@ const {
     loadGuilds: vi.fn(),
     bySlug: vi.fn(),
     loadMembers: vi.fn(),
-    memberRoleDataForGuild: vi.fn(),
+    can: vi.fn<(slug: string, permission: string) => boolean>(),
   }
   const channelState = {
     activeGuild: null as string | null,
@@ -69,14 +68,6 @@ const {
     upsertChannelPermissionOverride: vi.fn(),
     deleteChannelPermissionOverride: vi.fn(),
   }
-  const identityState = {
-    session: {
-      user: {
-        id: 'user-owner',
-      },
-    },
-  }
-
   const voiceState = {
     activateVoiceChannel: vi.fn(),
     participantsForChannel: vi.fn((guildSlug: string, channelSlug: string) => {
@@ -95,7 +86,6 @@ const {
     replace,
     guildState,
     channelState,
-    identityState,
     voiceState,
     setVoiceParticipants: (
       guildSlug: string,
@@ -131,10 +121,6 @@ vi.mock('$lib/features/guild/guildStore.svelte', () => ({
   guildState,
 }))
 
-vi.mock('$lib/features/identity/identityStore.svelte', () => ({
-  identityState,
-}))
-
 vi.mock('$lib/features/voice/voiceStore.svelte', () => ({
   voiceState,
 }))
@@ -162,44 +148,8 @@ describe('ChannelList', () => {
       isOwner: true,
       createdAt: '2026-02-28T00:00:00.000Z',
     })
-    const memberRoleData = {
-      members: [
-        {
-          userId: 'user-owner',
-          username: 'owner',
-          displayName: 'Owner',
-          avatarColor: '#99aab5',
-          presenceStatus: 'online',
-          highestRoleColor: '#99aab5',
-          roleIds: [],
-          isOwner: true,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [
-        {
-          id: 'role-everyone',
-          name: '@everyone',
-          color: '#99aab5',
-          position: 2_147_483_647,
-          permissionsBitflag: 5633,
-          isDefault: true,
-          isSystem: true,
-          canEdit: false,
-          canDelete: false,
-          createdAt: '2026-02-28T00:00:00.000Z',
-        },
-      ],
-      assignableRoleIds: [] as string[],
-      canManageRoles: false,
-    }
-    guildState.memberRoleDataForGuild.mockReturnValue(memberRoleData)
-    guildState.loadMembers.mockResolvedValue(memberRoleData)
-    identityState.session = {
-      user: {
-        id: 'user-owner',
-      },
-    }
+    guildState.can.mockReturnValue(true)
+    guildState.loadMembers.mockResolvedValue(undefined)
 
     channelState.activeGuild = 'lobby'
     channelState.loading = false
@@ -721,56 +671,9 @@ describe('ChannelList', () => {
       isOwner: false,
       createdAt: '2026-02-28T00:00:00.000Z',
     })
-    const memberRoleData = {
-      members: [
-        {
-          userId: 'user-manager',
-          username: 'manager',
-          displayName: 'Manager',
-          avatarColor: '#3366ff',
-          presenceStatus: 'online',
-          highestRoleColor: '#3366ff',
-          roleIds: ['role-manager'],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [
-        {
-          id: 'role-manager',
-          name: 'Channel Manager',
-          color: '#3366ff',
-          position: 1,
-          permissionsBitflag: 2,
-          isDefault: false,
-          isSystem: false,
-          canEdit: true,
-          canDelete: true,
-          createdAt: '2026-02-28T00:00:00.000Z',
-        },
-        {
-          id: 'role-everyone',
-          name: '@everyone',
-          color: '#99aab5',
-          position: 2_147_483_647,
-          permissionsBitflag: 5633,
-          isDefault: true,
-          isSystem: true,
-          canEdit: false,
-          canDelete: false,
-          createdAt: '2026-02-28T00:00:00.000Z',
-        },
-      ],
-      assignableRoleIds: [] as string[],
-      canManageRoles: false,
-    }
-    guildState.memberRoleDataForGuild.mockReturnValue(memberRoleData)
-    guildState.loadMembers.mockResolvedValue(memberRoleData)
-    identityState.session = {
-      user: {
-        id: 'user-manager',
-      },
-    }
+    guildState.can.mockImplementation(
+      (_slug, permission) => permission === 'MANAGE_CHANNELS',
+    )
 
     const { getByLabelText } = render(ChannelList, {
       activeGuild: 'lobby',
@@ -784,6 +687,49 @@ describe('ChannelList', () => {
       expect(guildState.loadMembers).toHaveBeenCalledWith('lobby')
     })
   })
+
+  it.each([
+    ['MANAGE_GUILD', 'Guild settings'],
+    ['BAN_MEMBERS', 'Guild settings'],
+    ['MANAGE_INVITES', 'Invite people'],
+  ])(
+    'opens %s actions without channel management',
+    async (permission, label) => {
+      guildState.bySlug.mockReturnValue({ name: 'Lobby', isOwner: false })
+      guildState.can.mockImplementation((_slug, key) => key === permission)
+      const onInvitePeople = vi.fn()
+      const onOpenGuildSettings = vi.fn()
+      const { getByRole, queryByRole } = render(ChannelList, {
+        activeGuild: 'lobby',
+        activeChannel: 'general',
+        onInvitePeople,
+        onOpenGuildSettings,
+      })
+
+      const inviteOnly = permission === 'MANAGE_INVITES'
+      const inviteShortcut = queryByRole('button', { name: 'Invite people' })
+      if (inviteOnly) {
+        expect(inviteShortcut).toBeInTheDocument()
+      } else {
+        expect(inviteShortcut).toBeNull()
+      }
+
+      await fireEvent.click(
+        getByRole('button', { name: 'Guild menu for Lobby' }),
+      )
+      expect(getByRole('menuitem', { name: label })).toBeInTheDocument()
+      expect(queryByRole('menuitem', { name: 'Create channel' })).toBeNull()
+      expect(
+        queryByRole('menuitem', {
+          name: inviteOnly ? 'Guild settings' : 'Invite people',
+        }),
+      ).toBeNull()
+      await fireEvent.click(getByRole('menuitem', { name: label }))
+      expect(
+        inviteOnly ? onInvitePeople : onOpenGuildSettings,
+      ).toHaveBeenCalledOnce()
+    },
+  )
 
   it('adjusts drag-drop position when moving downward in same category', async () => {
     channelState.channels = [

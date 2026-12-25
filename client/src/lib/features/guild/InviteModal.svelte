@@ -16,7 +16,7 @@ type Props = {
 
 let { open, guildSlug, onClose }: Props = $props()
 let guild = $derived(guildState.bySlug(guildSlug))
-let canManageInvites = $derived(Boolean(guild?.isOwner))
+let canManageInvites = $derived(guildState.can(guildSlug, 'MANAGE_INVITES'))
 
 let inviteType = $state<InviteType>('reusable')
 let invites = $state<GuildInvite[]>([])
@@ -159,7 +159,7 @@ $effect(() => {
       </p>
     {:else if !canManageInvites}
       <p class="notice notice-error">
-        Only guild owners can manage invites.
+        You need the Manage invites permission to manage guild invites.
       </p>
     {:else}
       {#if statusMessage}
