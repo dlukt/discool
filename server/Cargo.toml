@@ -36,4 +36,6 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 scraper = "0.29"
 url = "2"
+# WebRTC's RTP packets and codec parameter types are defined in rtc.
+rtc = { version = "0.21", default-features = false }
 webrtc = "0.21"

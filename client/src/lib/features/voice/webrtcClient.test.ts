@@ -17,7 +17,7 @@ class MockPeerConnection {
 
   ontrack: ((event: RTCTrackEvent) => void) | null = null
 
-  addTransceiver = vi.fn()
+  addTrack = vi.fn()
 
   setRemoteDescription = vi.fn(
     async (description: RTCSessionDescriptionInit): Promise<void> => {
@@ -138,7 +138,7 @@ describe('VoiceWebRtcClient', () => {
     Reflect.deleteProperty(globalThis.navigator, 'mediaDevices')
   })
 
-  it('captures microphone audio and negotiates sendrecv answer', async () => {
+  it('attaches the microphone once and answers subsequent offers on the same connection', async () => {
     const sendSignal = vi.fn(() => true)
     const audioTrack = {
       stop: vi.fn(),
@@ -162,9 +162,7 @@ describe('VoiceWebRtcClient', () => {
 
     const connection = latestConnection()
     expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
-    expect(connection.addTransceiver).toHaveBeenCalledWith(audioTrack, {
-      direction: 'sendrecv',
-    })
+    expect(connection.addTrack).toHaveBeenCalledWith(audioTrack, mediaStream)
     expect(sendSignal).toHaveBeenCalledWith('c_voice_answer', {
       guild_slug: 'lobby',
       channel_slug: 'voice-room',
@@ -172,6 +170,20 @@ describe('VoiceWebRtcClient', () => {
       sdp_type: 'answer',
     })
     client.setMuted(true)
+    expect(audioTrack.enabled).toBe(false)
+    await client.applyOffer(
+      { guildSlug: 'lobby', channelSlug: 'voice-room' },
+      'v=0\r\nnew offer',
+      vi.fn(),
+    )
+    expect(MockPeerConnection.instances).toEqual([connection])
+    expect(connection.setRemoteDescription).toHaveBeenLastCalledWith({
+      type: 'offer',
+      sdp: 'v=0\r\nnew offer',
+    })
+    expect(connection.addTrack).toHaveBeenCalledTimes(1)
+    expect(getUserMedia).toHaveBeenCalledTimes(1)
+    expect(sendSignal).toHaveBeenCalledTimes(2)
     expect(audioTrack.enabled).toBe(false)
     client.setMuted(false)
     expect(audioTrack.enabled).toBe(true)
@@ -331,7 +343,9 @@ describe('VoiceWebRtcClient', () => {
     ])
 
     const connection = latestConnection()
-    const remoteStream = { id: 'remote-stream' } as unknown as MediaStream
+    const remoteStream = Object.assign(new EventTarget(), {
+      id: 'remote-stream',
+    })
     connection.ontrack?.({
       streams: [remoteStream],
     } as unknown as RTCTrackEvent)
@@ -379,7 +393,9 @@ describe('VoiceWebRtcClient', () => {
     ])
 
     const connection = latestConnection()
-    const remoteStream = { id: 'remote-stream' } as unknown as MediaStream
+    const remoteStream = Object.assign(new EventTarget(), {
+      id: 'remote-stream',
+    })
     connection.ontrack?.({
       streams: [remoteStream],
     } as unknown as RTCTrackEvent)
@@ -437,7 +453,9 @@ describe('VoiceWebRtcClient', () => {
     )
 
     const connection = latestConnection()
-    const remoteStream = { id: 'remote-stream' } as unknown as MediaStream
+    const remoteStream = Object.assign(new EventTarget(), {
+      id: 'remote-stream',
+    })
     connection.ontrack?.({
       streams: [remoteStream],
     } as unknown as RTCTrackEvent)
@@ -449,9 +467,11 @@ describe('VoiceWebRtcClient', () => {
     client.setDeafened(false)
     expect(remoteAudioElement.muted).toBe(false)
 
-    client.close()
+    remoteStream.dispatchEvent(new Event('removetrack'))
     expect(remoteAudioElement.pause).toHaveBeenCalledTimes(1)
     expect(remoteAudioElement.srcObject).toBeNull()
+    client.close()
+    expect(remoteAudioElement.pause).toHaveBeenCalledTimes(1)
   })
 
   it('fails fast when microphone access is unavailable', async () => {
