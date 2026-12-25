@@ -331,7 +331,7 @@ function estimateMessageRowHeight(
   if (message.content.includes('```')) {
     extra += 96
   }
-  if (message.content.includes('\n>') || message.content.startsWith('&gt;')) {
+  if (message.content.includes('\n>') || message.content.startsWith('>')) {
     extra += 20
   }
   if (message.embeds.length > 0) {

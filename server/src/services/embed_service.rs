@@ -448,8 +448,8 @@ fn parse_candidate_url(raw: &str) -> Option<ParsedUrlCandidate> {
 }
 
 fn normalize_url(raw: &str) -> Option<String> {
-    let decoded = decode_basic_html_entities(raw.trim());
-    let stripped_wrapping = decoded
+    let stripped_wrapping = raw
+        .trim()
         .trim_matches(|ch| matches!(ch, '<' | '>' | '"' | '\'' | '`'))
         .trim_end_matches(['.', ',', '!', '?', ';', ':']);
     if stripped_wrapping.is_empty() {
@@ -471,15 +471,6 @@ fn normalize_url(raw: &str) -> Option<String> {
     }
     parsed.set_fragment(None);
     Some(parsed.to_string())
-}
-
-fn decode_basic_html_entities(value: &str) -> String {
-    value
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
 }
 
 #[cfg(test)]
@@ -591,12 +582,31 @@ mod tests {
 
     #[test]
     fn extract_url_candidates_deduplicates_equivalent_urls() {
-        let content = "See https://example.com/path?a=1&amp;b=2 and [link](https://example.com/path?a=1&b=2#frag)";
+        let content = "See https://example.com/path?a=1&b=2 and [link](https://example.com/path?a=1&b=2#frag)";
         let urls = extract_url_candidates(content);
         assert_eq!(urls.len(), 1);
         assert_eq!(
             urls[0].normalized_url,
             "https://example.com/path?a=1&b=2".to_string()
+        );
+    }
+
+    #[test]
+    fn extract_url_candidates_reads_urls_from_raw_text() {
+        let urls = extract_url_candidates(
+            "<https://example.com/a?x=1&y=2> \"https://example.com/b\" <b>https://example.com/c</b> https://example.com/d?q=&lt;",
+        );
+        assert_eq!(
+            urls.iter()
+                .map(|url| url.normalized_url.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "https://example.com/a?x=1&y=2",
+                "https://example.com/b",
+                "https://example.com/c",
+                // Entities the author typed are part of the URL, not escaping.
+                "https://example.com/d?q=&lt",
+            ]
         );
     }
 

@@ -12,7 +12,25 @@ const markdown = new Marked({
 const SAFE_LANGUAGE_TOKEN = /^[a-z0-9-]+$/i
 
 markdown.use({
+  // Messages are raw text, so HTML in them is something the author typed, not
+  // markup. Without these two tokenizers marked never sees tags: they stay in
+  // the text, where Markdown and line breaks keep working around them.
+  tokenizer: {
+    html() {
+      return undefined
+    },
+    tag() {
+      return undefined
+    },
+  },
   renderer: {
+    text(token) {
+      if ('tokens' in token && token.tokens) return false
+      // Entities are shown the way they were typed, but marked decodes them:
+      // numeric ones already in `token.text`, named ones by not escaping their
+      // `&`. For an escape such as `\<`, `raw` would include the backslash.
+      return escapeHtml(token.type === 'text' ? token.raw : token.text)
+    },
     code(token) {
       const code = token.text ?? ''
       const language = normalizeHighlightLanguage(token.lang ?? '')
