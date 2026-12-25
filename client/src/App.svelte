@@ -1,6 +1,6 @@
 <script lang="ts">
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
-import { goto, Router } from '@mateothegreat/svelte5-router'
+import { goto, Router, replace } from '@mateothegreat/svelte5-router'
 import { onMount, untrack } from 'svelte'
 import { ApiError, getInstanceStatus, type InstanceStatus } from '$lib/api'
 
@@ -63,6 +63,7 @@ let shellBootstrapping = $state(true)
 const loadShell = () => import('$lib/features/shell/ShellRoute.svelte')
 
 const INVALID_INVITE_MESSAGE = 'This invite link is invalid or has expired'
+const BANNED_INVITE_MESSAGE = 'You are banned from this guild'
 const UNREACHABLE_INVITE_MESSAGE =
   "This instance is currently unreachable. Your invite link will work when it's back online."
 
@@ -99,6 +100,8 @@ function readInviteContextFromLocation(): InviteLocationContext {
 
 function mapInviteErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
+    // Comes as a VALIDATION_ERROR too, so it has to be told apart by its text.
+    if (err.message === BANNED_INVITE_MESSAGE) return BANNED_INVITE_MESSAGE
     if (
       err.message === INVALID_INVITE_MESSAGE ||
       err.code === 'VALIDATION_ERROR' ||
@@ -234,40 +237,39 @@ $effect(() => {
     return
   }
 
-  let active = true
-  const code = inviteCode
+  void joinInvitedGuild(inviteCode)
+})
+
+/**
+ * Runs outside the effect that starts it. The effect reads the state set here,
+ * so it runs again right away, and a cleanup would cancel the join.
+ */
+async function joinInvitedGuild(code: string): Promise<void> {
   inviteJoining = true
   inviteJoinErrorMessage = null
   inviteJoinAttemptedForCode = code
 
-  void joinGuildByInvite(code)
-    .then(async (joined) => {
-      if (!active || inviteCode !== code) return
-      await guildState.loadGuilds(true)
-      if (!active || inviteCode !== code) return
-      inviteCode = null
-      inviteMetadata = null
-      inviteGuildNameHint = null
-      inviteErrorMessage = null
-      inviteJoining = false
-      inviteJoinErrorMessage = null
-      inviteJoinAttemptedForCode = null
-      inviteWelcomeAcceptedForCode = null
-      await goto(`/${joined.guildSlug}/${joined.defaultChannelSlug}`)
-    })
-    .catch((err) => {
-      if (!active || inviteCode !== code) return
-      inviteJoinErrorMessage = mapInviteErrorMessage(err)
-    })
-    .finally(() => {
-      if (!active || inviteCode !== code) return
-      inviteJoining = false
-    })
-
-  return () => {
-    active = false
+  try {
+    const joined = await joinGuildByInvite(code)
+    if (inviteCode !== code) return
+    await guildState.loadGuilds(true)
+    if (inviteCode !== code) return
+    inviteCode = null
+    inviteMetadata = null
+    inviteGuildNameHint = null
+    inviteErrorMessage = null
+    inviteJoining = false
+    inviteJoinErrorMessage = null
+    inviteJoinAttemptedForCode = null
+    inviteWelcomeAcceptedForCode = null
+    // replace: going back to the invite would only join and end up here again.
+    replace(`/${joined.guildSlug}/${joined.defaultChannelSlug}`)
+  } catch (err) {
+    if (inviteCode !== code) return
+    inviteJoinErrorMessage = mapInviteErrorMessage(err)
+    inviteJoining = false
   }
-})
+}
 
 $effect(() => {
   if (identityState.session) return
