@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use rtc::{
@@ -16,6 +16,7 @@ use tokio::{
     sync::{Mutex, RwLock, broadcast, mpsc},
     task::JoinHandle,
 };
+use uuid::Uuid;
 use webrtc::{
     media_stream::{
         MediaStreamTrack,
@@ -33,6 +34,7 @@ use webrtc::{
 use crate::config::VoiceConfig;
 
 use super::{
+    microphone::{OPUS_CLOCK_RATE, VoiceMicrophone},
     signaling::{VoiceConnectionStatePayload, VoiceIceCandidatePayload, VoiceOfferPayload},
     turn::ice_servers_from_config,
 };
@@ -47,7 +49,8 @@ struct VoiceSession {
     is_muted: bool,
     is_deafened: bool,
     is_speaking: bool,
-    microphone: broadcast::Sender<Packet>,
+    microphone: Arc<VoiceMicrophone>,
+    microphone_id: Uuid,
     outgoing: BTreeMap<String, ForwardedTrack>,
     offers: mpsc::UnboundedSender<VoiceOfferPayload>,
     awaiting_answer: bool,
@@ -68,7 +71,7 @@ impl fmt::Debug for VoiceSession {
 }
 
 struct ForwardedTrack {
-    source: broadcast::WeakSender<Packet>,
+    source: Weak<VoiceMicrophone>,
     transceiver: Arc<dyn RtpTransceiver>,
     relay: JoinHandle<()>,
 }
@@ -84,7 +87,8 @@ struct VoiceEventHandler {
     guild_slug: String,
     channel_slug: String,
     candidates: mpsc::UnboundedSender<VoiceIceCandidatePayload>,
-    microphone: broadcast::Sender<Packet>,
+    microphone: Arc<VoiceMicrophone>,
+    microphone_id: Uuid,
 }
 
 #[async_trait::async_trait]
@@ -111,15 +115,11 @@ impl PeerConnectionEventHandler for VoiceEventHandler {
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
         let microphone = self.microphone.clone();
+        let microphone_id = self.microphone_id;
         tokio::spawn(async move {
             while let Some(event) = track.poll().await {
-                if let TrackRemoteEvent::OnRtpPacket(mut packet) = event {
-                    // Extension IDs are negotiated independently for each peer.
-                    packet.header.extension = false;
-                    packet.header.extension_profile = 0;
-                    packet.header.extensions.clear();
-                    packet.header.extensions_padding = 0;
-                    let _ = microphone.send(packet);
+                if let TrackRemoteEvent::OnRtpPacket(packet) = event {
+                    microphone.publish(microphone_id, packet);
                 }
             }
         });
@@ -221,8 +221,16 @@ impl VoiceRuntime {
         }
         let (candidate_tx, candidates) = mpsc::unbounded_channel();
         let (offer_tx, offers) = mpsc::unbounded_channel();
-        // Keep slow listeners from holding up the microphone or other peers.
-        let (microphone, _) = broadcast::channel(32);
+        let channel = VoiceChannelRef {
+            guild_id: guild_id.to_string(),
+            channel_id: channel_id.to_string(),
+        };
+        let microphone = sessions
+            .values()
+            .find(|session| session.channel == channel && session.user_id == user_id)
+            .map(|session| session.microphone.clone())
+            .unwrap_or_else(|| Arc::new(VoiceMicrophone::new()));
+        let microphone_id = Uuid::new_v4();
         let peer_connection = create_peer_connection(
             ice_servers_from_config(&self.config),
             VoiceEventHandler {
@@ -230,16 +238,14 @@ impl VoiceRuntime {
                 channel_slug: channel_slug.to_string(),
                 candidates: candidate_tx,
                 microphone: microphone.clone(),
+                microphone_id,
             },
         )
         .await?;
         let mut session = VoiceSession {
             peer_connection,
             user_id: user_id.to_string(),
-            channel: VoiceChannelRef {
-                guild_id: guild_id.to_string(),
-                channel_id: channel_id.to_string(),
-            },
+            channel: channel.clone(),
             signaling: VoiceSignalingContext {
                 guild_slug: guild_slug.to_string(),
                 channel_slug: channel_slug.to_string(),
@@ -247,7 +253,8 @@ impl VoiceRuntime {
             is_muted: false,
             is_deafened: false,
             is_speaking: false,
-            microphone,
+            microphone: microphone.clone(),
+            microphone_id,
             outgoing: BTreeMap::new(),
             offers: offer_tx,
             awaiting_answer: false,
@@ -260,8 +267,8 @@ impl VoiceRuntime {
             }
         };
 
-        let channel = session.channel.clone();
         sessions.insert(key, session);
+        select_microphone(&sessions, &microphone);
         update_channel_offers(&mut sessions, &channel).await;
 
         Ok(SignalingStart {
@@ -377,7 +384,10 @@ impl VoiceRuntime {
         session.is_muted = next_state.is_muted || next_state.is_deafened;
         session.is_deafened = next_state.is_deafened;
         session.is_speaking = next_state.is_speaking && !session.is_muted;
-        Ok(session.channel.clone())
+        let channel = session.channel.clone();
+        let microphone = session.microphone.clone();
+        select_microphone(&sessions, &microphone);
+        Ok(channel)
     }
 
     pub async fn participants_for_channel(&self, channel_id: &str) -> Vec<VoiceParticipantState> {
@@ -499,26 +509,29 @@ impl VoiceRuntime {
                     return None;
                 }
                 let connection_id = connection_id_from_session_key(key)?.to_string();
-                Some((
-                    key.clone(),
-                    connection_id,
-                    value.channel.channel_id.clone(),
-                    value.signaling.clone(),
-                ))
+                Some((key.clone(), connection_id))
             })
             .collect::<Vec<_>>();
+        let removed = matching
+            .into_iter()
+            .filter_map(|(key, connection_id)| Some((sessions.remove(&key)?, connection_id)))
+            .collect::<Vec<_>>();
+        for (session, _) in &removed {
+            select_microphone(&sessions, &session.microphone);
+        }
 
         let mut disconnected_connections = BTreeMap::<_, Vec<_>>::new();
         let mut channels = BTreeSet::new();
-        for (key, connection_id, channel_id, signaling) in matching {
-            if let Some(session) = sessions.remove(&key) {
-                channels.insert(session.channel.clone());
-                session.close().await;
-                disconnected_connections
-                    .entry((channel_id, signaling))
-                    .or_default()
-                    .push(connection_id);
-            }
+        for (session, connection_id) in removed {
+            channels.insert(session.channel.clone());
+            disconnected_connections
+                .entry((
+                    session.channel.channel_id.clone(),
+                    session.signaling.clone(),
+                ))
+                .or_default()
+                .push(connection_id);
+            session.close().await;
         }
         for channel in channels {
             update_channel_offers(&mut sessions, &channel).await;
@@ -559,12 +572,22 @@ impl VoiceRuntime {
 async fn close_session(sessions: &mut VoiceSessions, key: &str) -> Option<VoiceChannelRef> {
     let session = sessions.remove(key)?;
     let channel = session.channel.clone();
+    select_microphone(sessions, &session.microphone);
     session.close().await;
     update_channel_offers(sessions, &channel).await;
     Some(channel)
 }
 
-type ChannelMicrophones = BTreeMap<String, broadcast::Sender<Packet>>;
+fn select_microphone(sessions: &VoiceSessions, microphone: &Arc<VoiceMicrophone>) {
+    microphone.select(
+        sessions
+            .values()
+            .filter(|session| !session.is_muted && Arc::ptr_eq(&session.microphone, microphone))
+            .map(|session| (session.microphone_id, session.is_speaking)),
+    );
+}
+
+type ChannelMicrophones = BTreeMap<String, Arc<VoiceMicrophone>>;
 
 fn channel_microphones(sessions: &VoiceSessions, channel: &VoiceChannelRef) -> ChannelMicrophones {
     let mut microphones = BTreeMap::new();
@@ -645,7 +668,7 @@ impl VoiceSession {
                     track
                         .source
                         .upgrade()
-                        .is_some_and(|source| source.same_channel(microphone))
+                        .is_some_and(|source| Arc::ptr_eq(&source, microphone))
                 })
             })
             .map(|(user_id, _)| user_id.clone())
@@ -682,7 +705,7 @@ impl VoiceSession {
             self.outgoing.insert(
                 user_id.clone(),
                 ForwardedTrack {
-                    source: source.downgrade(),
+                    source: Arc::downgrade(source),
                     transceiver,
                     relay,
                 },
@@ -726,7 +749,7 @@ async fn relay_audio(
 fn opus_codec() -> RTCRtpCodec {
     RTCRtpCodec {
         mime_type: MIME_TYPE_OPUS.into(),
-        clock_rate: 48_000,
+        clock_rate: OPUS_CLOCK_RATE,
         channels: 2,
         sdp_fmtp_line: "minptime=10;useinbandfec=1".into(),
         ..Default::default()
@@ -896,6 +919,7 @@ mod tests {
 
     struct BrowserPeer {
         connection_id: &'static str,
+        user_id: &'static str,
         connection: Arc<dyn PeerConnection>,
         microphone: Arc<TrackLocalStaticRTP>,
         ssrc: u32,
@@ -904,10 +928,14 @@ mod tests {
     }
 
     impl BrowserPeer {
-        async fn connect(runtime: Arc<VoiceRuntime>, user_id: &'static str) -> Self {
+        async fn connect(
+            runtime: Arc<VoiceRuntime>,
+            connection_id: &'static str,
+            user_id: &'static str,
+        ) -> Self {
             let start = runtime
                 .start_signaling(
-                    user_id,
+                    connection_id,
                     user_id,
                     "guild",
                     "voice-room",
@@ -960,7 +988,7 @@ mod tests {
                         .await
                         .unwrap();
                     runtime
-                        .apply_answer(user_id, "guild", "voice-room", &sdp)
+                        .apply_answer(connection_id, "guild", "voice-room", &sdp)
                         .await
                         .unwrap();
                 };
@@ -969,7 +997,7 @@ mod tests {
                     tokio::select! {
                         Some(offer) = offers.recv() => answer_offer(offer).await,
                         Some(candidate) = candidate_rx.recv() => {
-                            runtime.apply_remote_candidate(user_id, "guild", "voice-room", &candidate.candidate, Some("0"), Some(0)).await.unwrap();
+                            runtime.apply_remote_candidate(connection_id, "guild", "voice-room", &candidate.candidate, Some("0"), Some(0)).await.unwrap();
                         }
                         Some(candidate) = candidates.recv() => {
                             signaling_connection.add_ice_candidate(RTCIceCandidateInit {
@@ -987,7 +1015,8 @@ mod tests {
                 .await
                 .expect("browser should connect to the server peer");
             Self {
-                connection_id: user_id,
+                connection_id,
+                user_id,
                 connection,
                 microphone,
                 ssrc,
@@ -1003,6 +1032,23 @@ mod tests {
                 .leave_session(self.connection_id, "guild", "voice-room")
                 .await;
         }
+
+        async fn set_microphone_state(&self, runtime: &VoiceRuntime, muted: bool, speaking: bool) {
+            runtime
+                .update_participant_state(
+                    self.connection_id,
+                    self.user_id,
+                    "guild",
+                    "voice-room",
+                    VoiceParticipantStateUpdate {
+                        is_muted: muted,
+                        is_deafened: false,
+                        is_speaking: speaking,
+                    },
+                )
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1011,14 +1057,21 @@ mod tests {
         // the peers connect.
         let (runtime, _stun_server) = runtime_with_local_stun().await;
         let runtime = Arc::new(runtime);
-        let browser = BrowserPeer::connect(runtime.clone(), "user-1").await;
+        let browser = BrowserPeer::connect(runtime.clone(), "conn-1", "user-1").await;
         browser.close(&runtime).await;
     }
 
-    async fn assert_audio_arrives(speaker: &BrowserPeer, listener: &mut BrowserPeer) {
+    const OPUS_SILENCE: [u8; 3] = [0xf8, 0xff, 0xfe];
+
+    async fn while_sending_audio<T>(
+        speaker: &BrowserPeer,
+        first_sequence: u16,
+        payload: [u8; 3],
+        receive: impl Future<Output = T>,
+    ) -> T {
         let send_audio = async {
             let mut interval = tokio::time::interval(Duration::from_millis(20));
-            for sequence_number in 1_u16.. {
+            for sequence_number in first_sequence.. {
                 interval.tick().await;
                 speaker
                     .microphone
@@ -1031,46 +1084,103 @@ mod tests {
                             ssrc: speaker.ssrc,
                             ..Default::default()
                         },
-                        payload: vec![0xf8, 0xff, 0xfe].into(), // Opus silence frame
+                        payload: payload.to_vec().into(),
                     })
                     .await
                     .unwrap();
             }
         };
-        let receive_audio = async {
+        timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                () = send_audio => panic!("microphone stopped before forwarding audio"),
+                result = receive => result,
+            }
+        })
+        .await
+        .expect("listener should receive relayed RTP")
+    }
+
+    async fn receive_audio(track: &dyn TrackRemote, payload: [u8; 3]) -> Packet {
+        while let Some(event) = track.poll().await {
+            if let TrackRemoteEvent::OnRtpPacket(packet) = event
+                && packet.payload[..] == payload
+            {
+                return packet;
+            }
+        }
+        panic!("remote track ended before receiving audio");
+    }
+
+    async fn assert_audio_arrives(
+        speaker: &BrowserPeer,
+        listener: &mut BrowserPeer,
+    ) -> Arc<dyn TrackRemote> {
+        while_sending_audio(speaker, 1, OPUS_SILENCE, async {
             let track = listener
                 .tracks
                 .recv()
                 .await
                 .expect("remote track should open");
-            assert_eq!(track.stream_id().await, speaker.connection_id);
-            while let Some(event) = track.poll().await {
-                if let TrackRemoteEvent::OnRtpPacket(packet) = event {
-                    assert_eq!(&packet.payload[..], [0xf8, 0xff, 0xfe]);
-                    return;
-                }
-            }
-            panic!("remote track ended before receiving audio");
-        };
-        timeout(Duration::from_secs(10), async {
-            tokio::select! {
-                () = send_audio => panic!("microphone stopped before forwarding audio"),
-                () = receive_audio => (),
-            }
+            assert_eq!(track.stream_id().await, speaker.user_id);
+            receive_audio(track.as_ref(), OPUS_SILENCE).await;
+            track
         })
         .await
-        .expect("listener should receive relayed RTP");
     }
 
     #[tokio::test]
     async fn forwards_audio_in_both_directions_after_a_participant_joins() {
         let runtime = Arc::new(runtime_without_stun());
-        let mut alice = BrowserPeer::connect(runtime.clone(), "alice").await;
-        let mut bob = BrowserPeer::connect(runtime.clone(), "bob").await;
+        let mut alice = BrowserPeer::connect(runtime.clone(), "conn-1", "alice").await;
+        let mut bob = BrowserPeer::connect(runtime.clone(), "conn-2", "bob").await;
         assert_audio_arrives(&alice, &mut bob).await;
         assert_audio_arrives(&bob, &mut alice).await;
         bob.close(&runtime).await;
         alice.close(&runtime).await;
+    }
+
+    #[tokio::test]
+    async fn switches_same_users_microphone_on_the_existing_outgoing_track() {
+        let runtime = Arc::new(runtime_without_stun());
+        let first = BrowserPeer::connect(runtime.clone(), "conn-1", "alice").await;
+        let mut listener = BrowserPeer::connect(runtime.clone(), "conn-2", "bob").await;
+        let second = BrowserPeer::connect(runtime.clone(), "conn-3", "alice").await;
+        let track = assert_audio_arrives(&first, &mut listener).await;
+
+        first.set_microphone_state(&runtime, true, false).await;
+        let second_payload = [0xf8, 0xff, 0xfd];
+        let switched = while_sending_audio(
+            &second,
+            30_000,
+            second_payload,
+            receive_audio(track.as_ref(), second_payload),
+        )
+        .await;
+        assert!(switched.header.sequence_number < 30_000);
+
+        first.set_microphone_state(&runtime, false, true).await;
+        let first_payload = [0xf8, 0xff, 0xfc];
+        while_sending_audio(
+            &first,
+            100,
+            first_payload,
+            receive_audio(track.as_ref(), first_payload),
+        )
+        .await;
+
+        first.close(&runtime).await;
+        let fallback_payload = [0xf8, 0xff, 0xfb];
+        while_sending_audio(
+            &second,
+            30_100,
+            fallback_payload,
+            receive_audio(track.as_ref(), fallback_payload),
+        )
+        .await;
+        assert!(listener.tracks.try_recv().is_err());
+
+        second.close(&runtime).await;
+        listener.close(&runtime).await;
     }
 
     #[tokio::test]
