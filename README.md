@@ -2,6 +2,22 @@
 
 Discool is a self-hosted communication platform: **Rust (Axum) backend** + **Svelte 5 SPA** (embedded into the server binary via `rust-embed`).
 
+## See Discool in action
+
+These previews show a local Discool instance with a sample community.
+
+### Live text chat
+
+![Animated chat demo showing a typing indicator, an incoming message, and an emoji reaction](docs/demo/live-chat.gif)
+
+### Voice channels
+
+![Three people in a voice channel with participant, mute, and disconnect controls visible](docs/demo/voice-chat.webp)
+
+### Roles and permissions
+
+![Guild settings showing custom roles with controls to edit their permissions](docs/demo/guild-roles.webp)
+
 ## Quickstart (Docker / production)
 
 1. (Optional) Create a config file:
