@@ -438,6 +438,8 @@ fn normalize_client_nonce(value: Option<String>) -> Result<Option<String>, AppEr
     Ok(Some(trimmed.to_string()))
 }
 
+/// Validates message text and returns it as typed. Content is Markdown source, so
+/// it is stored and served raw; escaping HTML is the renderer's job.
 fn normalize_message_content(value: &str) -> Result<String, AppError> {
     let normalized_newlines = value.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed = normalized_newlines.trim();
@@ -457,7 +459,7 @@ fn normalize_message_content(value: &str) -> Result<String, AppError> {
             "content contains invalid control characters".to_string(),
         ));
     }
-    Ok(escape_html(trimmed))
+    Ok(trimmed.to_string())
 }
 
 fn decode_before_cursor(
@@ -522,19 +524,4 @@ async fn resolve_dm_channel_after_conflict(
     Err(AppError::Internal(
         "Failed to resolve DM channel after insert conflict".to_string(),
     ))
-}
-
-fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
 }

@@ -4914,7 +4914,7 @@ async fn message_attachment_upload_creates_message_broadcasts_and_serves_file() 
         serde_json::from_str(response_body(&upload_res)).unwrap();
     assert_eq!(
         upload_payload["data"]["content"],
-        json!("Hello &lt;b&gt;file&lt;/b&gt;")
+        json!("Hello <b>file</b>")
     );
     assert_eq!(
         upload_payload["data"]["client_nonce"],
@@ -7006,10 +7006,7 @@ async fn websocket_dm_message_fanout_targets_dm_participants_only() {
         websocket_read_json_with_op(&mut outsider_stream, "dm_message_create", 700).await;
 
     assert_eq!(owner_event["d"]["dm_slug"], json!(dm_slug.as_str()));
-    assert_eq!(
-        owner_event["d"]["content"],
-        json!("hello &lt;b&gt;dm&lt;/b&gt;")
-    );
+    assert_eq!(owner_event["d"]["content"], json!("hello <b>dm</b>"));
     assert_eq!(participant_event["d"]["id"], owner_event["d"]["id"]);
     assert!(
         outsider_event.is_none(),
@@ -7283,20 +7280,14 @@ async fn websocket_message_create_persists_then_broadcasts_to_subscribed_peers()
     assert_eq!(owner_event["d"]["guild_slug"], json!(guild_slug.as_str()));
     assert_eq!(owner_event["d"]["channel_slug"], json!("general"));
     assert_eq!(owner_event["d"]["author_user_id"], json!(owner_id.as_str()));
-    assert_eq!(
-        owner_event["d"]["content"],
-        json!("Hello &lt;b&gt;team&lt;/b&gt;")
-    );
+    assert_eq!(owner_event["d"]["content"], json!("Hello <b>team</b>"));
     assert_eq!(owner_event["d"]["client_nonce"], json!("nonce-1"));
     let owner_embeds = owner_event["d"]["embeds"]
         .as_array()
         .expect("expected embeds array");
     assert!(owner_embeds.is_empty());
     assert_eq!(peer_event["d"]["id"], owner_event["d"]["id"]);
-    assert_eq!(
-        peer_event["d"]["content"],
-        json!("Hello &lt;b&gt;team&lt;/b&gt;")
-    );
+    assert_eq!(peer_event["d"]["content"], json!("Hello <b>team</b>"));
 
     let message_id = owner_event["d"]["id"].as_str().unwrap().to_string();
     let channel_id = sqlx::query_scalar::<_, String>(
@@ -7320,7 +7311,7 @@ async fn websocket_message_create_persists_then_broadcasts_to_subscribed_peers()
     .bind(&guild_id)
     .bind(&channel_id)
     .bind(&owner_id)
-    .bind("Hello &lt;b&gt;team&lt;/b&gt;")
+    .bind("Hello <b>team</b>")
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -7718,11 +7709,11 @@ async fn websocket_message_update_and_delete_broadcast_to_subscribed_peers() {
     assert_eq!(peer_update["d"]["id"], json!(message_id.as_str()));
     assert_eq!(
         owner_update["d"]["content"],
-        json!("Edited &lt;script&gt;alert(1)&lt;/script&gt;")
+        json!("Edited <script>alert(1)</script>")
     );
     assert_eq!(
         peer_update["d"]["content"],
-        json!("Edited &lt;script&gt;alert(1)&lt;/script&gt;")
+        json!("Edited <script>alert(1)</script>")
     );
     assert_eq!(owner_update["d"]["created_at"], json!(created_at.as_str()));
     assert_ne!(
@@ -7740,7 +7731,7 @@ async fn websocket_message_update_and_delete_broadcast_to_subscribed_peers() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(persisted.0, "Edited &lt;script&gt;alert(1)&lt;/script&gt;");
+    assert_eq!(persisted.0, "Edited <script>alert(1)</script>");
     assert_eq!(persisted.1, created_at);
     assert_ne!(persisted.1, persisted.2);
 

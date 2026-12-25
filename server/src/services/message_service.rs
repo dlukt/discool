@@ -1198,6 +1198,8 @@ fn normalize_message_content(value: &str) -> Result<String, AppError> {
     Ok(normalized)
 }
 
+/// Validates message text and returns it as typed. Content is Markdown source, so
+/// it is stored and served raw; escaping HTML is the renderer's job.
 fn normalize_message_content_allow_empty(value: &str) -> Result<String, AppError> {
     let normalized_newlines = value.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed = normalized_newlines.trim();
@@ -1218,8 +1220,7 @@ fn normalize_message_content_allow_empty(value: &str) -> Result<String, AppError
         ));
     }
 
-    let escaped = escape_html(trimmed);
-    Ok(escaped)
+    Ok(trimmed.to_string())
 }
 
 fn normalize_attachment_filename(value: &str) -> Result<String, AppError> {
@@ -1304,21 +1305,6 @@ fn attachment_url_for_message(guild_slug: &str, channel_slug: &str, attachment_i
     format!(
         "/api/v1/guilds/{guild_slug}/channels/{channel_slug}/messages/attachments/{attachment_id}"
     )
-}
-
-fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            _ => escaped.push(ch),
-        }
-    }
-    escaped
 }
 
 #[cfg(test)]
@@ -1543,9 +1529,11 @@ mod tests {
     }
 
     #[test]
-    fn normalize_message_content_sanitizes_html_and_preserves_newlines() {
-        let normalized = normalize_message_content("  hello <b>team</b>\r\nnext line  ").unwrap();
-        assert_eq!(normalized, "hello &lt;b&gt;team&lt;/b&gt;\nnext line");
+    fn normalize_message_content_keeps_text_raw_and_normalizes_newlines() {
+        let normalized =
+            normalize_message_content("  > it's <b>\"a\" & &lt;b&gt;</b>\r\nnext line  ").unwrap();
+        assert_eq!(normalized, "> it's <b>\"a\" & &lt;b&gt;</b>\nnext line");
+        assert_eq!(normalize_message_content(&normalized).unwrap(), normalized);
     }
 
     #[test]
@@ -1684,7 +1672,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(updated.id, "message-1");
-        assert_eq!(updated.content, "edited &lt;b&gt;content&lt;/b&gt;");
+        assert_eq!(updated.content, "edited <b>content</b>");
         assert_eq!(updated.created_at, "2026-02-28T00:00:01Z");
         assert_ne!(updated.updated_at, updated.created_at);
     }
