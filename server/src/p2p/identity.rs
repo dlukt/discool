@@ -140,19 +140,13 @@ fn create_private_file(path: &Path) -> Result<File, IdentityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn new_temp_dir() -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "discool-p2p-identity-test-{}-{nanos}",
-            std::process::id()
+        let dir = std::env::temp_dir().join(format!(
+            "discool-p2p-identity-test-{}",
+            uuid::Uuid::new_v4()
         ));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         dir
     }
 

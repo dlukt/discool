@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use tokio::{
@@ -33,13 +33,10 @@ fn pick_free_port() -> u16 {
 }
 
 fn new_temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("discool-test-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    // A timestamp is not unique enough: parallel tests can read the same value and would then
+    // share a config file, database and port.
+    let dir = std::env::temp_dir().join(format!("discool-test-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
     dir
 }
 
