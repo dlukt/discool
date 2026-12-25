@@ -6626,6 +6626,164 @@ async fn moderation_reports_create_and_reject_self_and_duplicate_submissions() {
 }
 
 #[tokio::test]
+async fn moderation_reports_work_for_and_against_guild_owner() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    let db_path = dir.join("discool.db");
+    fs::write(&db_path, "").unwrap();
+    write_server_config_with_db_url(
+        &dir.join("config.toml"),
+        "127.0.0.1",
+        port,
+        None,
+        "sqlite://./discool.db",
+    );
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let owner_token = register_and_authenticate(&addr, "report-guild-owner", [231u8; 32]).await;
+    let member_token = register_and_authenticate(&addr, "report-guild-member", [232u8; 32]).await;
+    let outsider_token = register_and_authenticate(&addr, "report-outsider", [233u8; 32]).await;
+
+    let db_url = format!("sqlite:{}", db_path.display());
+    let pool = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    let owner_user_id = user_id_by_username(&pool, "report-guild-owner").await;
+    let member_user_id = user_id_by_username(&pool, "report-guild-member").await;
+    let outsider_user_id = user_id_by_username(&pool, "report-outsider").await;
+
+    let guild_res = http_post_with_bearer(
+        &addr,
+        "/api/v1/guilds",
+        &json!({ "name": "Owner Report Guild" }).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&guild_res), 201);
+    let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
+    let guild_id = guild_json["data"]["id"].as_str().unwrap().to_string();
+    let guild_slug = guild_json["data"]["slug"].as_str().unwrap().to_string();
+
+    // Owning some other guild must not count as belonging to this one.
+    let other_guild_res = http_post_with_bearer(
+        &addr,
+        "/api/v1/guilds",
+        &json!({ "name": "Outsider Guild" }).to_string(),
+        &outsider_token,
+    )
+    .await;
+    assert_eq!(response_status(&other_guild_res), 201);
+
+    let invite_res = http_post_with_bearer(
+        &addr,
+        &format!("/api/v1/guilds/{guild_slug}/invites"),
+        &json!({ "type": "reusable" }).to_string(),
+        &owner_token,
+    )
+    .await;
+    assert_eq!(response_status(&invite_res), 201);
+    let invite_json: serde_json::Value = serde_json::from_str(response_body(&invite_res)).unwrap();
+    let invite_code = invite_json["data"]["code"].as_str().unwrap().to_string();
+    let join_res = http_post_with_bearer(
+        &addr,
+        &format!("/api/v1/invites/{invite_code}/join"),
+        "{}",
+        &member_token,
+    )
+    .await;
+    assert_eq!(response_status(&join_res), 200);
+
+    let general_channel_id = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM channels WHERE guild_id = ?1 AND slug = 'general' LIMIT 1",
+    )
+    .bind(&guild_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (message_id, author_user_id) in [
+        ("owner-message", &owner_user_id),
+        ("member-message", &member_user_id),
+    ] {
+        sqlx::query(
+            "INSERT INTO messages (id, guild_id, channel_id, author_user_id, content, is_system, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'needs review', 0, ?5, ?5)",
+        )
+        .bind(message_id)
+        .bind(&guild_id)
+        .bind(&general_channel_id)
+        .bind(author_user_id)
+        .bind("2026-03-01T00:00:00Z")
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let reports_path = format!("/api/v1/guilds/{guild_slug}/moderation/reports");
+    let report_body = json!({ "reason": "needs a look", "category": "other" }).to_string();
+    for (case, token, target, expected_status) in [
+        (
+            "owner reports member",
+            &owner_token,
+            format!("users/{member_user_id}"),
+            201,
+        ),
+        (
+            "owner reports member message",
+            &owner_token,
+            "messages/member-message".to_string(),
+            201,
+        ),
+        (
+            "member reports owner",
+            &member_token,
+            format!("users/{owner_user_id}"),
+            201,
+        ),
+        (
+            "member reports owner message",
+            &member_token,
+            "messages/owner-message".to_string(),
+            201,
+        ),
+        (
+            "outsider reports owner",
+            &outsider_token,
+            format!("users/{owner_user_id}"),
+            403,
+        ),
+        (
+            "outsider reports owner message",
+            &outsider_token,
+            "messages/owner-message".to_string(),
+            403,
+        ),
+        (
+            "owner reports outsider",
+            &owner_token,
+            format!("users/{outsider_user_id}"),
+            422,
+        ),
+    ] {
+        let res = http_post_with_bearer(
+            &addr,
+            &format!("{reports_path}/{target}"),
+            &report_body,
+            token,
+        )
+        .await;
+        assert_eq!(response_status(&res), expected_status, "{case}: {res}");
+    }
+
+    let queue_res = http_get_with_bearer(&addr, &reports_path, &owner_token).await;
+    assert_eq!(response_status(&queue_res), 200);
+    let queue_json: serde_json::Value = serde_json::from_str(response_body(&queue_res)).unwrap();
+    assert_eq!(queue_json["data"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn websocket_voice_join_rejects_text_channels_and_invalid_payloads() {
     use serde_json::json;
 

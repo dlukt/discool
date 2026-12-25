@@ -653,7 +653,7 @@ pub async fn create_message_report(
     let guild = guild::find_guild_by_slug(pool, &guild_slug)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !guild_member::is_guild_member(pool, &guild.id, &reporter_user_id).await? {
+    if !permissions::can_view_guild(pool, &guild, &reporter_user_id).await? {
         return Err(AppError::Forbidden(
             "Only guild members can submit reports in this guild".to_string(),
         ));
@@ -724,12 +724,12 @@ pub async fn create_user_report(
     let guild = guild::find_guild_by_slug(pool, &guild_slug)
         .await?
         .ok_or(AppError::NotFound)?;
-    if !guild_member::is_guild_member(pool, &guild.id, &reporter_user_id).await? {
+    if !permissions::can_view_guild(pool, &guild, &reporter_user_id).await? {
         return Err(AppError::Forbidden(
             "Only guild members can submit reports in this guild".to_string(),
         ));
     }
-    if !guild_member::is_guild_member(pool, &guild.id, &target_user_id).await? {
+    if !permissions::can_view_guild(pool, &guild, &target_user_id).await? {
         return Err(AppError::ValidationError(
             "target_user_id must belong to a guild member".to_string(),
         ));
