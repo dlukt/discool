@@ -881,8 +881,8 @@ export const voiceState = $state({
     }
     clearRetryTimer()
     clearJoinTimeoutTimer()
+    // Mute and deafen carry over: switching channels must not open the mic.
     voiceClient.close()
-    resetControlState()
     voiceState.activeGuildSlug = normalizedGuild
     voiceState.activeChannelSlug = normalizedChannel
     voiceState.attempt = 0

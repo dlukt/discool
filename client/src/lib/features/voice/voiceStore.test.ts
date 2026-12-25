@@ -126,6 +126,32 @@ describe('voiceState', () => {
     expect(voiceState.status).toBe('connecting')
   })
 
+  it.each([
+    ['muted', () => voiceState.toggleMute(), false],
+    ['deafened', () => voiceState.toggleDeafen(), true],
+  ])('stays %s when switching channels', (_name, toggle, isDeafened) => {
+    const setMuted = vi.spyOn(VoiceWebRtcClient.prototype, 'setMuted')
+    const setDeafened = vi.spyOn(VoiceWebRtcClient.prototype, 'setDeafened')
+    voiceState.activateVoiceChannel('lobby', 'voice-a')
+    voiceState.status = 'connected'
+    toggle()
+
+    voiceState.activateVoiceChannel('lobby', 'voice-b')
+
+    expect(voiceState.isMuted).toBe(true)
+    expect(voiceState.isDeafened).toBe(isDeafened)
+    // The client holds on to these for the microphone it opens next.
+    expect(setMuted).not.toHaveBeenCalledWith(false)
+    if (isDeafened) expect(setDeafened).not.toHaveBeenCalledWith(false)
+
+    // A new call starts out unmuted, as before.
+    voiceState.disconnect()
+    expect(voiceState.isMuted).toBe(false)
+    expect(voiceState.isDeafened).toBe(false)
+    setMuted.mockRestore()
+    setDeafened.mockRestore()
+  })
+
   it('is idempotent for repeated activation of the current active voice channel', () => {
     voiceState.activateVoiceChannel('lobby', 'voice-room')
     voiceState.activateVoiceChannel('lobby', 'voice-room')
