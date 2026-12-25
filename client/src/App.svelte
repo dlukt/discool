@@ -63,6 +63,7 @@ let shellBootstrapping = $state(true)
 const loadShell = () => import('$lib/features/shell/ShellRoute.svelte')
 
 const INVALID_INVITE_MESSAGE = 'This invite link is invalid or has expired'
+const BANNED_INVITE_MESSAGE = 'You are banned from this guild'
 const UNREACHABLE_INVITE_MESSAGE =
   "This instance is currently unreachable. Your invite link will work when it's back online."
 
@@ -99,6 +100,8 @@ function readInviteContextFromLocation(): InviteLocationContext {
 
 function mapInviteErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
+    // Comes as a VALIDATION_ERROR too, so it has to be told apart by its text.
+    if (err.message === BANNED_INVITE_MESSAGE) return BANNED_INVITE_MESSAGE
     if (
       err.message === INVALID_INVITE_MESSAGE ||
       err.code === 'VALIDATION_ERROR' ||

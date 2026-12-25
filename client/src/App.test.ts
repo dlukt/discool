@@ -105,21 +105,30 @@ describe('App invite flow', () => {
     expect(joinGuildByInvite).toHaveBeenCalledTimes(1)
   })
 
-  it('shows why a join failed and joins on retry', async () => {
-    joinGuildByInvite.mockRejectedValueOnce(
-      new ApiError('VALIDATION_ERROR', 'You are banned from this guild'),
-    )
-    signIn()
-    render(App)
+  it.each([
+    ['You are banned from this guild', 'You are banned from this guild'],
+    ['Something else', 'This invite link is invalid or has expired'],
+  ])(
+    'answers a join refused with "%s" and joins on retry',
+    async (reason, shown) => {
+      joinGuildByInvite.mockRejectedValueOnce(
+        new ApiError('VALIDATION_ERROR', reason),
+      )
+      signIn()
+      render(App)
 
-    const retry = await screen.findByRole('button', { name: 'Retry join' })
-    expect(joinGuildByInvite).toHaveBeenCalledTimes(1)
-    expect(window.location.search).toBe('?invite=code-1')
+      const retry = await screen.findByRole('button', { name: 'Retry join' })
+      expect(screen.getByText(shown)).toBeInTheDocument()
+      expect(joinGuildByInvite).toHaveBeenCalledTimes(1)
+      expect(window.location.search).toBe('?invite=code-1')
 
-    await fireEvent.click(retry)
-    await waitFor(() => expect(window.location.pathname).toBe('/lobby/general'))
-    expect(joinGuildByInvite).toHaveBeenCalledTimes(2)
-  })
+      await fireEvent.click(retry)
+      await waitFor(() =>
+        expect(window.location.pathname).toBe('/lobby/general'),
+      )
+      expect(joinGuildByInvite).toHaveBeenCalledTimes(2)
+    },
+  )
 
   it('leaves the invite alone after cancelling a running join', async () => {
     let finishJoin = (_: typeof joined) => {}
