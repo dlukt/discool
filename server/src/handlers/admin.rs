@@ -631,11 +631,7 @@ mod tests {
     }
 
     async fn test_state_file_db() -> (AppState, std::path::PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("discool-test-db-{nanos}.db"));
+        let path = std::env::temp_dir().join(format!("discool-test-db-{}.db", Uuid::new_v4()));
         let _ = std::fs::File::create(&path).unwrap();
 
         let mut cfg = crate::config::Config::default();

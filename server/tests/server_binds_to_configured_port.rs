@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use tokio::{
@@ -33,13 +33,10 @@ fn pick_free_port() -> u16 {
 }
 
 fn new_temp_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("discool-test-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    // A timestamp is not unique enough: parallel tests can read the same value and would then
+    // share a config file, database and port.
+    let dir = std::env::temp_dir().join(format!("discool-test-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&dir).unwrap();
     dir
 }
 
@@ -190,18 +187,12 @@ async fn websocket_connect(
     req.push_str("\r\n");
     stream.write_all(req.as_bytes()).await.unwrap();
 
+    // Stop exactly at the end of the headers. The server may send its first frame together with
+    // the response, and reading further would swallow it.
     let mut buf = Vec::new();
-    loop {
-        let mut chunk = [0_u8; 1024];
-        let read_result = timeout(Duration::from_secs(2), stream.read(&mut chunk)).await;
-        match read_result {
-            Ok(Ok(0)) => break,
-            Ok(Ok(bytes_read)) => {
-                buf.extend_from_slice(&chunk[..bytes_read]);
-                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
+    while !buf.ends_with(b"\r\n\r\n") {
+        match timeout(Duration::from_secs(2), stream.read_u8()).await {
+            Ok(Ok(byte)) => buf.push(byte),
             Ok(Err(_)) | Err(_) => break,
         }
     }
