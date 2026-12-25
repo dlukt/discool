@@ -1,5 +1,4 @@
 <script lang="ts">
-import { createEventDispatcher } from 'svelte'
 import {
   ApiError,
   type InstanceStatus,
@@ -7,7 +6,11 @@ import {
   submitSetup,
 } from '$lib/api'
 
-const dispatch = createEventDispatcher<{ complete: InstanceStatus }>()
+type Props = {
+  oncomplete?: (status: InstanceStatus) => void
+}
+
+let { oncomplete }: Props = $props()
 
 const avatarColors = [
   { name: 'Blue', value: '#3b82f6', className: 'bg-blue-500' },
@@ -22,19 +25,19 @@ const avatarColors = [
 
 type AvatarColorValue = (typeof avatarColors)[number]['value']
 
-let adminUsername = ''
-let avatarColor: AvatarColorValue = avatarColors[0].value
-let instanceName = ''
-let instanceDescription = ''
-let discoveryEnabled = true
+let adminUsername = $state('')
+let avatarColor = $state<AvatarColorValue>(avatarColors[0].value)
+let instanceName = $state('')
+let instanceDescription = $state('')
+let discoveryEnabled = $state(true)
 
-let submitting = false
-let serverError: string | null = null
+let submitting = $state(false)
+let serverError = $state<string | null>(null)
 
-let adminUsernameError: string | null = null
-let instanceNameError: string | null = null
+let adminUsernameError = $state<string | null>(null)
+let instanceNameError = $state<string | null>(null)
 
-let avatarButtons: Array<HTMLButtonElement | null> = []
+let avatarButtons = $state<Array<HTMLButtonElement | null>>([])
 
 function validateAdminUsername(): string | null {
   if (!adminUsername.trim()) return 'Username is required.'
@@ -87,7 +90,8 @@ function onAvatarKeydown(event: KeyboardEvent, index: number) {
 }
 
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-async function onSubmit() {
+async function onSubmit(event: SubmitEvent) {
+  event.preventDefault()
   if (submitting) return
   if (serverError) serverError = null
 
@@ -107,7 +111,7 @@ async function onSubmit() {
   submitting = true
   try {
     const status = await submitSetup(payload)
-    dispatch('complete', status)
+    oncomplete?.(status)
   } catch (err) {
     if (err instanceof ApiError) {
       serverError = err.message
@@ -141,7 +145,7 @@ async function onSubmit() {
       </div>
     {/if}
 
-    <form class="space-y-6" on:submit|preventDefault={onSubmit} novalidate>
+    <form class="space-y-6" onsubmit={onSubmit} novalidate>
       <section class="space-y-4">
         <h2 class="text-sm font-semibold text-foreground">Admin identity</h2>
 
@@ -157,7 +161,7 @@ async function onSubmit() {
             type="text"
       placeholder="Pick a username"
       bind:value={adminUsername}
-      on:blur={() => {
+      onblur={() => {
         adminUsernameError = validateAdminUsername()
       }}
       autocomplete="username"
@@ -193,8 +197,8 @@ async function onSubmit() {
                     } ${color.className}`}
                     aria-label={`Select ${color.name}`}
                     bind:this={avatarButtons[i]}
-                    on:click={() => (avatarColor = color.value)}
-                    on:keydown={(event) => onAvatarKeydown(event, i)}
+                    onclick={() => (avatarColor = color.value)}
+                    onkeydown={(event) => onAvatarKeydown(event, i)}
                   ></button>
                 {/each}
               </div>
@@ -217,7 +221,7 @@ async function onSubmit() {
             type="text"
             placeholder="My Instance"
             bind:value={instanceName}
-            on:blur={() => {
+            onblur={() => {
               instanceNameError = validateInstanceName()
             }}
             required

@@ -1,7 +1,6 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
-import { goto, route as routerLink } from '@mateothegreat/svelte5-router'
+import { goto } from '@mateothegreat/svelte5-router'
 import { onMount, tick, untrack } from 'svelte'
 
 import { ApiError } from '$lib/api'
@@ -12,6 +11,7 @@ import {
 } from '$lib/features/guild/permissions'
 import { identityState } from '$lib/features/identity/identityStore.svelte'
 import { voiceState } from '$lib/features/voice/voiceStore.svelte'
+import { routerLink } from '$lib/routerLink'
 
 import { channelState } from './channelStore.svelte'
 import type {
@@ -1062,10 +1062,10 @@ function handleCategoryHeaderKeydown(
             {#if !category.collapsed}
               <ul class="space-y-1 pl-2" aria-label={`Channels in ${category.name}`}>
                 {#each channelsForCategory(category.slug) as channel}
-                  {@const voiceParticipants = voiceParticipantsForChannel(channel)}
-                  {@const voiceInlineParticipants = voiceParticipants.slice(0, 3)}
-                  {@const voiceOverflow = voiceOverflowCountForChannel(channel)}
-                  {@const voiceCount = voiceParticipantCountForChannel(channel)}
+                  {const voiceParticipants = $derived(voiceParticipantsForChannel(channel))}
+                  {const voiceInlineParticipants = $derived(voiceParticipants.slice(0, 3))}
+                  {const voiceOverflow = $derived(voiceOverflowCountForChannel(channel))}
+                  {const voiceCount = $derived(voiceParticipantCountForChannel(channel))}
                   <li
                     class="rounded-md"
                     draggable={canManageChannels}
@@ -1086,7 +1086,7 @@ function handleCategoryHeaderKeydown(
                             : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                         }`}
                         href={`/${activeGuild}/${channel.slug}`}
-                        use:routerLink
+                        {@attach routerLink}
                         aria-label={channelAriaLabel(channel)}
                         aria-current={channel.slug === activeChannel ? 'page' : undefined}
                         data-has-unread-activity={channel.hasUnreadActivity
@@ -1260,10 +1260,10 @@ function handleCategoryHeaderKeydown(
           {:else}
             <ul class="space-y-1" aria-label="Uncategorized channels">
               {#each uncategorizedChannels() as channel}
-                {@const voiceParticipants = voiceParticipantsForChannel(channel)}
-                {@const voiceInlineParticipants = voiceParticipants.slice(0, 3)}
-                {@const voiceOverflow = voiceOverflowCountForChannel(channel)}
-                {@const voiceCount = voiceParticipantCountForChannel(channel)}
+                {const voiceParticipants = $derived(voiceParticipantsForChannel(channel))}
+                {const voiceInlineParticipants = $derived(voiceParticipants.slice(0, 3))}
+                {const voiceOverflow = $derived(voiceOverflowCountForChannel(channel))}
+                {const voiceCount = $derived(voiceParticipantCountForChannel(channel))}
                 <li
                   class="rounded-md"
                   draggable={canManageChannels}
@@ -1284,7 +1284,7 @@ function handleCategoryHeaderKeydown(
                           : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                       }`}
                       href={`/${activeGuild}/${channel.slug}`}
-                      use:routerLink
+                      {@attach routerLink}
                       aria-label={channelAriaLabel(channel)}
                       aria-current={channel.slug === activeChannel ? 'page' : undefined}
                       data-has-unread-activity={channel.hasUnreadActivity
@@ -1954,21 +1954,21 @@ function handleCategoryHeaderKeydown(
             class="rounded-md border border-border p-3"
           >
             {#if selectedPermissionRoleEntry}
-              {@const selectedRole = selectedPermissionRoleEntry}
+              {const selectedRole = $derived(selectedPermissionRoleEntry)}
               <h3 class="mb-3 text-sm font-semibold">
                 Permissions for {selectedRole.name}
               </h3>
               <div class="space-y-3">
                 {#each GUILD_PERMISSION_CATALOG as permission}
-                  {@const currentState = channelPermissionState(
+                  {const currentState = $derived(channelPermissionState(
                     selectedRole.id,
                     permission.mask,
-                  )}
-                  {@const saving = Boolean(
+                  ))}
+                  {const saving = $derived(Boolean(
                     permissionSavingByKey[
                       permissionCellKey(selectedRole.id, permission.mask)
                     ],
-                  )}
+                  ))}
                   <section class="rounded-md border border-border p-2">
                     <p class="text-sm font-medium text-foreground">{permission.label}</p>
                     <p class="mb-2 text-xs text-muted-foreground">

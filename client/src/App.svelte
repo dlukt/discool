@@ -417,7 +417,7 @@ onMount(() => {
     </div>
   </main>
 {:else if status && !status.initialized}
-  <SetupPage on:complete={() => void loadStatus()} />
+  <SetupPage oncomplete={() => void loadStatus()} />
 {:else if status && status.initialized && identityState.session && inviteCode}
   <main class="min-h-screen bg-background p-8">
     <div class="mx-auto w-full max-w-md space-y-4 rounded-lg border border-border bg-card p-6">

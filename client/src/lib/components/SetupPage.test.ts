@@ -32,9 +32,7 @@ describe('SetupPage', () => {
 
     const onComplete = vi.fn()
     const { getByLabelText, getByRole, queryByRole } = render(SetupPage, {
-      events: {
-        complete: (event) => onComplete(event.detail),
-      },
+      oncomplete: onComplete,
     })
 
     await fireEvent.input(getByLabelText('Admin username'), {

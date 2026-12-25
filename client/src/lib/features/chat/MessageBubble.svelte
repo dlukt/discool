@@ -252,8 +252,8 @@ function handleRowFocusOut(event: FocusEvent): void {
       {#if message.embeds.length > 0}
         <div class="mt-2 space-y-2" data-testid={`message-embeds-${message.id}`}>
           {#each message.embeds as embed, index (`${embed.id}-${index}`)}
-            {@const embedHref = safeEmbedLink(embed)}
-            {@const thumbnail = safeEmbedThumbnail(embed)}
+            {const embedHref = $derived(safeEmbedLink(embed))}
+            {const thumbnail = $derived(safeEmbedThumbnail(embed))}
             <article
               class="overflow-hidden rounded-md border border-border/70 bg-background/80"
               data-testid={`message-embed-card-${message.id}-${index}`}

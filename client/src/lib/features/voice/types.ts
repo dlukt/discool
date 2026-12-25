@@ -1,10 +1,5 @@
 export type VoiceConnectionStatus =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'disconnected'
-  | 'retrying'
-  | 'failed'
+  'idle' | 'connecting' | 'connected' | 'disconnected' | 'retrying' | 'failed'
 
 export type VoiceOfferWire = {
   guild_slug?: string

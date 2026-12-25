@@ -1,10 +1,6 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
-import {
-  goto,
-  type RouteResult,
-  route as routerLink,
-} from '@mateothegreat/svelte5-router'
+import { goto, type RouteResult } from '@mateothegreat/svelte5-router'
 import { onMount, tick } from 'svelte'
 
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
@@ -33,6 +29,7 @@ import {
   VOICE_CONNECTION_LOST_MESSAGE,
   voiceState,
 } from '$lib/features/voice/voiceStore.svelte'
+import { routerLink } from '$lib/routerLink'
 import { wsClient } from '$lib/ws/client'
 
 type ShellMode = 'home' | 'channel' | 'dm' | 'settings' | 'admin'
@@ -85,7 +82,6 @@ let {
   onRouteResolved,
 }: Props = $props()
 
-const routerAction = routerLink
 let shellMode = $derived(mode)
 let canAccessAdmin = $derived(isAdmin)
 let shellDisplayName = $derived(displayName)
@@ -999,7 +995,7 @@ $effect(() => {
           <a
             class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
             href="/"
-            use:routerAction
+            {@attach routerLink}
           >
             Home
           </a>
@@ -1007,7 +1003,7 @@ $effect(() => {
             <a
               class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
               href="/admin"
-              use:routerAction
+              {@attach routerLink}
             >
               Admin
             </a>
@@ -1015,7 +1011,7 @@ $effect(() => {
           <a
             class="rounded-md bg-muted px-2 py-1 text-xs text-foreground"
             href="/settings"
-            use:routerAction
+            {@attach routerLink}
           >
             Settings
           </a>
@@ -1301,7 +1297,7 @@ $effect(() => {
           <a
             class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
             href="/"
-            use:routerAction
+            {@attach routerLink}
           >
             Home
           </a>
@@ -1309,7 +1305,7 @@ $effect(() => {
             <a
               class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
               href="/admin"
-              use:routerAction
+              {@attach routerLink}
             >
               Admin
             </a>
@@ -1317,7 +1313,7 @@ $effect(() => {
           <a
             class="rounded-md bg-muted px-3 py-2 text-xs font-medium text-foreground"
             href="/settings"
-            use:routerAction
+            {@attach routerLink}
           >
             Settings
           </a>

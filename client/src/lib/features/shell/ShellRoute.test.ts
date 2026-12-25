@@ -6,10 +6,7 @@ const { routerGoto } = vi.hoisted(() => ({
 }))
 
 type MockLifecycle =
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected'
+  'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
 const { wsLifecycleState, lifecycleListeners } = vi.hoisted(() => ({
   wsLifecycleState: { value: 'disconnected' as MockLifecycle },

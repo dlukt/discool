@@ -7,19 +7,19 @@ import {
   getAdminHealth,
 } from '$lib/api'
 
-let health: AdminHealth | null = null
+let health = $state<AdminHealth | null>(null)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let errorMessage: string | null = null
-let fetching = false
+let errorMessage = $state<string | null>(null)
+let fetching = $state(false)
 
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let showSkeleton = false
+let showSkeleton = $state(false)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let showSlowLoadingText = false
+let showSlowLoadingText = $state(false)
 
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let lastUpdatedAtMs: number | null = null
-let nowMs = Date.now()
+let lastUpdatedAtMs = $state<number | null>(null)
+let nowMs = $state(Date.now())
 
 let refreshInterval: ReturnType<typeof setInterval> | null = null
 let clockInterval: ReturnType<typeof setInterval> | null = null
@@ -42,13 +42,13 @@ function clearBackupTimers() {
   backupSuccessTimer = null
 }
 
-let backingUp = false
+let backingUp = $state(false)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let backupErrorMessage: string | null = null
+let backupErrorMessage = $state<string | null>(null)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let backupStatusMessage: string | null = null
+let backupStatusMessage = $state<string | null>(null)
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
-let showBackupSlowLoadingText = false
+let showBackupSlowLoadingText = $state(false)
 
 // biome-ignore lint/correctness/noUnusedVariables: Used in Svelte markup; Biome doesn't detect template usage.
 async function runBackup() {
@@ -171,7 +171,7 @@ onDestroy(() => {
       <button
         type="button"
         class="mt-4 inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90"
-        on:click={() => void loadHealth()}
+        onclick={() => void loadHealth()}
       >
         Retry
       </button>
@@ -202,7 +202,7 @@ onDestroy(() => {
           <button
             type="button"
             class="inline-flex items-center justify-center rounded-md bg-fire px-3 py-1.5 text-xs font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-            on:click={() => void loadHealth()}
+            onclick={() => void loadHealth()}
             disabled={fetching}
           >
             Retry
@@ -295,7 +295,7 @@ onDestroy(() => {
           <button
             type="button"
             class="inline-flex items-center justify-center rounded-md bg-fire px-4 py-2 text-sm font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-            on:click={() => void runBackup()}
+            onclick={() => void runBackup()}
             disabled={backingUp}
           >
             Download Backup
@@ -319,7 +319,7 @@ onDestroy(() => {
             <button
               type="button"
               class="inline-flex items-center justify-center rounded-md bg-fire px-3 py-1.5 text-xs font-medium text-fire-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-              on:click={() => void runBackup()}
+              onclick={() => void runBackup()}
               disabled={backingUp}
             >
               Retry

@@ -6,10 +6,7 @@ export type WsEnvelope<T = Record<string, unknown>> = {
 }
 
 export type WsLifecycleState =
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected'
+  'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
 export type WsClientOp =
   | 'c_heartbeat'
