@@ -2,14 +2,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     sync::Arc,
-    time::Duration,
 };
 
 use dashmap::DashMap;
-use tokio::sync::Notify;
+use tokio::sync::mpsc;
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
-    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer,
+    RTCConfigurationBuilder, RTCIceCandidateInit, RTCIceServer, RTCPeerConnectionIceEvent,
     RTCSessionDescription, Registry, register_default_interceptors,
 };
 
@@ -19,11 +18,6 @@ use super::{
     signaling::{VoiceConnectionStatePayload, VoiceIceCandidatePayload, VoiceOfferPayload},
     turn::ice_servers_from_config,
 };
-
-/// How long an offer waits for ICE gathering before it goes out with the
-/// candidates found so far, so a STUN or TURN server that never answers cannot
-/// stall a join.
-const ICE_GATHERING_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 struct VoiceSession {
@@ -50,25 +44,43 @@ impl fmt::Debug for VoiceSession {
     }
 }
 
-/// Relays the one peer-connection event signaling waits on. webrtc 0.21
-/// reports events through a handler; 0.17 had `gathering_complete_promise`.
+/// Hands the server's ICE candidates to signaling as webrtc gathers them.
 struct VoiceEventHandler {
-    gathering_complete: Arc<Notify>,
+    guild_slug: String,
+    channel_slug: String,
+    candidates: mpsc::UnboundedSender<VoiceIceCandidatePayload>,
 }
 
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for VoiceEventHandler {
-    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
-        if state == RTCIceGatheringState::Complete {
-            self.gathering_complete.notify_one();
-        }
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        let candidate = match event.candidate.to_json() {
+            Ok(candidate) => candidate.candidate,
+            Err(error) => {
+                tracing::warn!(%error, "Skipping a voice ICE candidate that cannot be serialized");
+                return;
+            }
+        };
+        // Sending only fails once nobody listens for candidates any more.
+        let _ = self.candidates.send(VoiceIceCandidatePayload {
+            guild_slug: self.guild_slug.clone(),
+            channel_slug: self.channel_slug.clone(),
+            candidate,
+            // webrtc reports an empty mid, which matches no media section. The
+            // index is enough: a voice offer has exactly one.
+            sdp_mid: None,
+            sdp_mline_index: Some(0),
+        });
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SignalingStart {
+    /// Carries no candidates; they follow through `candidates`.
     pub offer: VoiceOfferPayload,
-    pub candidates: Vec<VoiceIceCandidatePayload>,
+    /// The server's ICE candidates in the order they are gathered. The client
+    /// must get the offer first. Ends when the session closes.
+    pub candidates: mpsc::UnboundedReceiver<VoiceIceCandidatePayload>,
     pub connection_state: VoiceConnectionStatePayload,
 }
 
@@ -107,6 +119,9 @@ impl VoiceRuntime {
         }
     }
 
+    /// Opens a voice session and returns its offer without waiting for ICE
+    /// gathering: every local address asks the STUN server on its own, and one
+    /// that cannot reach it takes seconds to give up.
     pub async fn start_signaling(
         &self,
         connection_id: &str,
@@ -117,29 +132,31 @@ impl VoiceRuntime {
         self.close_sessions_for_connection_guild(connection_id, guild_slug)
             .await;
         let key = session_key(connection_id, guild_slug, channel_slug);
-        let gathering_complete = Arc::new(Notify::new());
+        let (candidate_tx, candidates) = mpsc::unbounded_channel();
         let peer_connection = create_peer_connection(
             ice_servers_from_config(&self.config),
-            Arc::clone(&gathering_complete),
+            VoiceEventHandler {
+                guild_slug: guild_slug.to_string(),
+                channel_slug: channel_slug.to_string(),
+                candidates: candidate_tx,
+            },
         )
         .await?;
-        let local_description =
-            match create_gathered_offer(peer_connection.as_ref(), &gathering_complete).await {
-                Ok(local_description) => local_description,
-                Err(error) => {
-                    // Dropping a peer connection leaves its driver task and sockets
-                    // running; only `close` stops them.
-                    if let Err(close_error) = peer_connection.close().await {
-                        tracing::debug!(
-                            %connection_id,
-                            error = %close_error,
-                            "Failed to close voice peer connection"
-                        );
-                    }
-                    return Err(error);
+        let offer_sdp = match create_offer(peer_connection.as_ref()).await {
+            Ok(offer_sdp) => offer_sdp,
+            Err(error) => {
+                // Dropping a peer connection leaves its driver task and sockets
+                // running; only `close` stops them.
+                if let Err(close_error) = peer_connection.close().await {
+                    tracing::debug!(
+                        %connection_id,
+                        error = %close_error,
+                        "Failed to close voice peer connection"
+                    );
                 }
-            };
-        let offer_sdp = local_description.sdp.trim().to_string();
+                return Err(error);
+            }
+        };
 
         self.sessions.insert(
             key,
@@ -161,7 +178,7 @@ impl VoiceRuntime {
                 sdp: offer_sdp,
                 sdp_type: "offer",
             },
-            candidates: extract_candidates(guild_slug, channel_slug, &local_description.sdp),
+            candidates,
             connection_state: VoiceConnectionStatePayload {
                 guild_slug: guild_slug.to_string(),
                 channel_slug: channel_slug.to_string(),
@@ -400,7 +417,7 @@ impl VoiceRuntime {
 
 async fn create_peer_connection(
     ice_servers: Vec<RTCIceServer>,
-    gathering_complete: Arc<Notify>,
+    handler: VoiceEventHandler,
 ) -> Result<Arc<dyn PeerConnection>, String> {
     let mut media_engine = MediaEngine::default();
     media_engine
@@ -416,7 +433,7 @@ async fn create_peer_connection(
         )
         .with_media_engine(media_engine)
         .with_interceptor_registry(interceptor_registry)
-        .with_handler(Arc::new(VoiceEventHandler { gathering_complete }))
+        .with_handler(Arc::new(handler))
         // webrtc 0.17 gathered on every interface by itself; 0.21 binds only
         // what it is given. The wildcard expands to one socket per usable IPv4
         // interface. `[::]:0` stays out: on a host with no usable IPv6 address
@@ -429,12 +446,9 @@ async fn create_peer_connection(
     Ok(Arc::new(peer_connection))
 }
 
-/// Creates the audio offer and waits for ICE gathering, so the returned SDP
-/// already carries the server's candidates.
-async fn create_gathered_offer(
-    peer_connection: &dyn PeerConnection,
-    gathering_complete: &Notify,
-) -> Result<RTCSessionDescription, String> {
+/// Creates the audio offer and starts ICE gathering, which reports to the
+/// peer connection's event handler. Returns the offer's SDP.
+async fn create_offer(peer_connection: &dyn PeerConnection) -> Result<String, String> {
     // `RtpCodecKind` comes from `rtc`, which webrtc depends on privately and
     // does not re-export, so it is built from its W3C kind string instead.
     peer_connection
@@ -445,27 +459,15 @@ async fn create_gathered_offer(
         .create_offer(None)
         .await
         .map_err(|error| format!("failed to create voice offer: {error}"))?;
+    let sdp = offer.sdp.trim().to_string();
+    if sdp.is_empty() {
+        return Err("voice offer SDP is empty".to_string());
+    }
     peer_connection
         .set_local_description(offer)
         .await
         .map_err(|error| format!("failed to set voice local description: {error}"))?;
-    if tokio::time::timeout(ICE_GATHERING_TIMEOUT, gathering_complete.notified())
-        .await
-        .is_err()
-    {
-        tracing::warn!(
-            timeout_secs = ICE_GATHERING_TIMEOUT.as_secs(),
-            "ICE gathering did not complete in time; sending the voice offer with the candidates gathered so far"
-        );
-    }
-    let local_description = peer_connection
-        .local_description()
-        .await
-        .ok_or_else(|| "voice offer SDP is unavailable".to_string())?;
-    if local_description.sdp.trim().is_empty() {
-        return Err("voice offer SDP is empty".to_string());
-    }
-    Ok(local_description)
+    Ok(sdp)
 }
 
 /// Whether an answer takes up the audio section every voice offer contains.
@@ -478,32 +480,6 @@ fn accepts_audio(sdp: &str) -> bool {
         .filter_map(|line| line.trim().strip_prefix("m=audio "))
         .filter_map(|media| media.split_whitespace().next())
         .any(|port| port != "0")
-}
-
-fn extract_candidates(
-    guild_slug: &str,
-    channel_slug: &str,
-    sdp: &str,
-) -> Vec<VoiceIceCandidatePayload> {
-    let sdp_mid = sdp
-        .lines()
-        .find_map(|line| line.strip_prefix("a=mid:"))
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| Some("0".to_string()));
-    sdp.lines()
-        .filter_map(|line| line.strip_prefix("a=candidate:"))
-        .map(str::trim)
-        .filter(|candidate| !candidate.is_empty())
-        .map(|candidate| VoiceIceCandidatePayload {
-            guild_slug: guild_slug.to_string(),
-            channel_slug: channel_slug.to_string(),
-            candidate: format!("candidate:{candidate}"),
-            sdp_mid: sdp_mid.clone(),
-            sdp_mline_index: Some(0),
-        })
-        .collect()
 }
 
 fn session_key(connection_id: &str, guild_slug: &str, channel_slug: &str) -> String {
@@ -519,10 +495,57 @@ fn connection_id_from_session_key(session_key: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::mpsc;
-    use webrtc::peer_connection::{RTCPeerConnectionIceEvent, RTCPeerConnectionState};
+    use std::time::Duration;
+
+    use tokio::{net::UdpSocket, sync::Notify, time::timeout};
+    use webrtc::peer_connection::RTCPeerConnectionState;
 
     use super::*;
+
+    /// Tests must not depend on a public STUN server: without one, only host
+    /// candidates are gathered, which suffice on one machine.
+    fn runtime_without_stun() -> VoiceRuntime {
+        VoiceRuntime::new(VoiceConfig {
+            stun_urls: Vec::new(),
+            ..VoiceConfig::default()
+        })
+    }
+
+    /// A runtime whose STUN server is the returned socket, which stays silent
+    /// unless the test answers.
+    async fn runtime_with_local_stun() -> (VoiceRuntime, UdpSocket) {
+        let stun_server = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("STUN socket should bind");
+        let stun_addr = stun_server
+            .local_addr()
+            .expect("STUN socket should have an address");
+        let runtime = VoiceRuntime::new(VoiceConfig {
+            stun_urls: vec![format!("stun:{stun_addr}")],
+            ..VoiceConfig::default()
+        });
+        (runtime, stun_server)
+    }
+
+    /// A STUN Binding success response (RFC 8489) reporting `203.0.113.7:40000`.
+    fn stun_binding_response(request: &[u8]) -> Vec<u8> {
+        const MAGIC_COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
+        let mut response = vec![0x01, 0x01, 0x00, 12];
+        // The magic cookie and transaction ID are echoed from the request.
+        response.extend_from_slice(&request[4..20]);
+        // XOR-MAPPED-ADDRESS, 8 bytes, IPv4.
+        response.extend_from_slice(&[0x00, 0x20, 0x00, 8, 0x00, 0x01]);
+        let port = 40_000_u16.to_be_bytes();
+        response.extend(port.iter().zip(MAGIC_COOKIE).map(|(byte, key)| byte ^ key));
+        let address = [203_u8, 0, 113, 7];
+        response.extend(
+            address
+                .iter()
+                .zip(MAGIC_COOKIE)
+                .map(|(byte, key)| byte ^ key),
+        );
+        response
+    }
 
     /// Plays the browser: forwards its gathered candidates for trickling and
     /// reports when the connection comes up.
@@ -548,13 +571,10 @@ mod tests {
 
     #[tokio::test]
     async fn answer_and_trickled_candidates_complete_the_handshake() {
-        // No STUN: host candidates suffice on one machine, and the test must
-        // not depend on reaching a public server.
-        let runtime = VoiceRuntime::new(VoiceConfig {
-            stun_urls: Vec::new(),
-            ..VoiceConfig::default()
-        });
-        let start = runtime
+        // The STUN server never answers, so gathering is still under way when
+        // the peers connect.
+        let (runtime, _stun_server) = runtime_with_local_stun().await;
+        let mut start = runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-room")
             .await
             .expect("voice signaling should start");
@@ -591,8 +611,8 @@ mod tests {
             .await
             .expect("browser should apply its answer");
 
-        // Like a browser, answer before gathering finishes, so the server only
-        // learns the browser's candidates by trickle.
+        // Like a browser, answer before gathering finishes, so both sides only
+        // learn the other's candidates by trickle.
         runtime
             .apply_answer("conn-1", "guild", "voice-room", &answer_sdp)
             .await
@@ -614,10 +634,21 @@ mod tests {
                             .await
                             .expect("server should accept a trickled candidate");
                     }
+                    Some(candidate) = start.candidates.recv() => {
+                        browser
+                            .add_ice_candidate(RTCIceCandidateInit {
+                                candidate: candidate.candidate,
+                                sdp_mid: candidate.sdp_mid,
+                                sdp_mline_index: candidate.sdp_mline_index,
+                                ..Default::default()
+                            })
+                            .await
+                            .expect("browser should accept a trickled candidate");
+                    }
                 }
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), handshake)
+        timeout(Duration::from_secs(10), handshake)
             .await
             .expect("browser should connect to the server peer");
 
@@ -627,22 +658,92 @@ mod tests {
 
     #[tokio::test]
     async fn start_signaling_returns_offer_and_connecting_state() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
-        let start = runtime
+        let runtime = runtime_without_stun();
+        let mut start = runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-room")
             .await
             .expect("voice signaling should start");
         assert_eq!(start.offer.sdp_type, "offer");
         assert_eq!(start.connection_state.state, "connecting");
+        timeout(Duration::from_secs(1), start.candidates.recv())
+            .await
+            .expect("a candidate should follow the offer")
+            .expect("voice signaling should emit at least one ICE candidate");
+    }
+
+    #[tokio::test]
+    async fn candidates_are_sent_as_soon_as_they_are_gathered() {
+        let (runtime, stun_server) = runtime_with_local_stun().await;
+        // The client gives up on a join after two seconds.
+        let mut start = timeout(
+            Duration::from_secs(1),
+            runtime.start_signaling("conn-1", "user-1", "guild", "voice-room"),
+        )
+        .await
+        .expect("the offer should not wait for the STUN server")
+        .expect("voice signaling should start");
+
+        let host = timeout(Duration::from_secs(1), start.candidates.recv())
+            .await
+            .expect("host candidates should not wait for the STUN server")
+            .expect("candidates should not end before the session");
         assert!(
-            !start.candidates.is_empty(),
-            "voice signaling should emit at least one ICE candidate"
+            host.candidate.contains("typ host"),
+            "expected a host candidate, got {}",
+            host.candidate
+        );
+        assert_eq!(host.guild_slug, "guild");
+        assert_eq!(host.channel_slug, "voice-room");
+
+        // Answer a single request: other local addresses stay without one.
+        let mut request = [0_u8; 1_500];
+        let (_, local_addr) = timeout(Duration::from_secs(1), stun_server.recv_from(&mut request))
+            .await
+            .expect("gathering should ask the STUN server")
+            .expect("STUN request should be readable");
+        stun_server
+            .send_to(&stun_binding_response(&request), local_addr)
+            .await
+            .expect("STUN response should be sent");
+        let server_reflexive = async {
+            loop {
+                let candidate = start
+                    .candidates
+                    .recv()
+                    .await
+                    .expect("candidates should not end before the session");
+                if candidate.candidate.contains("typ srflx") {
+                    return candidate.candidate;
+                }
+            }
+        };
+        let server_reflexive = timeout(Duration::from_secs(1), server_reflexive)
+            .await
+            .expect("the server-reflexive candidate should follow its STUN answer");
+        assert!(
+            server_reflexive.contains("203.0.113.7 40000"),
+            "expected the address the STUN server reported, got {server_reflexive}"
         );
     }
 
     #[tokio::test]
+    async fn candidates_end_when_the_session_closes() {
+        let (runtime, _stun_server) = runtime_with_local_stun().await;
+        let mut start = runtime
+            .start_signaling("conn-1", "user-1", "guild", "voice-room")
+            .await
+            .expect("voice signaling should start");
+        runtime.leave_session("conn-1", "guild", "voice-room").await;
+        timeout(Duration::from_secs(1), async {
+            while start.candidates.recv().await.is_some() {}
+        })
+        .await
+        .expect("candidates should end with the session");
+    }
+
+    #[tokio::test]
     async fn apply_answer_requires_existing_session() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
+        let runtime = runtime_without_stun();
         let err = runtime
             .apply_answer("conn-1", "guild", "voice-room", "v=0")
             .await
@@ -652,7 +753,7 @@ mod tests {
 
     #[tokio::test]
     async fn leave_session_is_idempotent() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
+        let runtime = runtime_without_stun();
         runtime.leave_session("conn-1", "guild", "voice-room").await;
         runtime.leave_session("conn-1", "guild", "voice-room").await;
         assert!(runtime.sessions.is_empty());
@@ -660,7 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn start_signaling_switches_connection_to_latest_channel_within_guild() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
+        let runtime = runtime_without_stun();
         runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-a")
             .await
@@ -689,7 +790,7 @@ mod tests {
 
     #[tokio::test]
     async fn participant_state_updates_clear_speaking_when_muted() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
+        let runtime = runtime_without_stun();
         runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-room")
             .await
@@ -717,7 +818,7 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_user_from_channel_removes_only_target_sessions() {
-        let runtime = VoiceRuntime::new(VoiceConfig::default());
+        let runtime = runtime_without_stun();
         runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-a")
             .await
@@ -759,10 +860,7 @@ mod tests {
 
     #[tokio::test]
     async fn answers_that_do_not_accept_audio_are_rejected() {
-        let runtime = VoiceRuntime::new(VoiceConfig {
-            stun_urls: Vec::new(),
-            ..VoiceConfig::default()
-        });
+        let runtime = runtime_without_stun();
         runtime
             .start_signaling("conn-1", "user-1", "guild", "voice-room")
             .await

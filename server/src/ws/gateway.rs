@@ -17,7 +17,8 @@ use crate::{
     services::{dm_service, message_service, moderation_service, presence_service},
     webrtc::{
         signaling::{
-            VoiceParticipantPayload, VoiceStateUpdatePayload as ServerVoiceStateUpdatePayload,
+            VoiceIceCandidatePayload as ServerVoiceIceCandidatePayload, VoiceParticipantPayload,
+            VoiceStateUpdatePayload as ServerVoiceStateUpdatePayload,
         },
         voice_channel::{VoiceChannelRef, VoiceParticipantStateUpdate, VoiceRuntime},
     },
@@ -780,9 +781,10 @@ async fn handle_voice_join(
         &start.connection_state,
     );
     registry::send_event(connection_id, ServerOp::VoiceOffer, &start.offer);
-    for candidate in start.candidates {
-        registry::send_event(connection_id, ServerOp::VoiceIceCandidate, &candidate);
-    }
+    tokio::spawn(forward_voice_candidates(
+        connection_id.to_string(),
+        start.candidates,
+    ));
     for previous_channel in previous_channels {
         broadcast_voice_state_update(
             pool,
@@ -800,6 +802,17 @@ async fn handle_voice_join(
     )
     .await?;
     Ok(())
+}
+
+/// Trickles the server's ICE candidates to the client until the voice session
+/// closes.
+async fn forward_voice_candidates(
+    connection_id: String,
+    mut candidates: mpsc::UnboundedReceiver<ServerVoiceIceCandidatePayload>,
+) {
+    while let Some(candidate) = candidates.recv().await {
+        registry::send_event(&connection_id, ServerOp::VoiceIceCandidate, &candidate);
+    }
 }
 
 async fn handle_voice_leave(
