@@ -13,6 +13,7 @@ use crate::{
     AppError, AppState,
     middleware::auth::AuthenticatedUser,
     services::guild_service::{self, CreateGuildInput, UpdateGuildInput},
+    ws::gateway,
 };
 
 #[derive(Debug, Deserialize)]
@@ -82,13 +83,17 @@ pub async fn delete_guild(
     user: AuthenticatedUser,
     Path(guild_slug): Path<String>,
 ) -> Result<Response, AppError> {
-    guild_service::delete_guild(
+    let access = state.voice_runtime.session_access.write().await;
+    let (guild_id, user_ids) = guild_service::delete_guild(
         &state.pool,
         &state.config.avatar,
         &user.user_id,
         &guild_slug,
     )
     .await?;
+    gateway::disconnect_deleted_voice_channels(&state.voice_runtime, &guild_id, None).await;
+    drop(access);
+    gateway::broadcast_guild_update(&guild_slug, "guild_deleted", &user_ids);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

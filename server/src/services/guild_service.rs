@@ -11,7 +11,7 @@ use crate::{
     models::{
         channel,
         guild::{self, Guild, GuildResponse},
-        role,
+        guild_member, role,
     },
     permissions,
 };
@@ -292,8 +292,9 @@ pub async fn delete_guild(
     avatar_config: &AvatarConfig,
     user_id: &str,
     guild_slug: &str,
-) -> Result<(), AppError> {
+) -> Result<(String, Vec<String>), AppError> {
     let record = load_owned_guild(pool, user_id, guild_slug).await?;
+    let user_ids = guild_member::list_guild_user_ids(pool, &record.id).await?;
     let rows = guild::delete_guild(pool, &record.id).await?;
     if rows == 0 {
         return Err(AppError::NotFound);
@@ -315,7 +316,7 @@ pub async fn delete_guild(
         }
     }
 
-    Ok(())
+    Ok((record.id, user_ids))
 }
 
 pub async fn load_guild_icon(

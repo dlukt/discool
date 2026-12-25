@@ -335,22 +335,93 @@ pub async fn update_channel(
     Ok(rows)
 }
 
-pub async fn delete_channel(pool: &DbPool, id: &str) -> Result<u64, AppError> {
-    let rows = match pool {
-        DbPool::Postgres(pool) => sqlx::query("DELETE FROM channels WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .map(|r| r.rows_affected()),
-        DbPool::Sqlite(pool) => sqlx::query("DELETE FROM channels WHERE id = ?1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .map(|r| r.rows_affected()),
-    }
-    .map_err(|err| AppError::Internal(err.to_string()))?;
+pub async fn delete_channel(
+    pool: &DbPool,
+    guild_id: &str,
+    id: &str,
+    updated_at: &str,
+) -> Result<String, AppError> {
+    let delete = "DELETE FROM channels WHERE id = $1";
+    let compact = "UPDATE channels
+                   SET position = ordered.position, updated_at = $2
+                   FROM (
+                       SELECT id, ROW_NUMBER() OVER (
+                           PARTITION BY category_id ORDER BY position, created_at
+                       ) - 1 AS position
+                       FROM channels WHERE guild_id = $1
+                   ) AS ordered
+                   WHERE channels.id = ordered.id";
+    let choose_default = "UPDATE guilds
+                          SET default_channel_slug = fallback.slug,
+                              updated_at = CASE WHEN default_channel_slug <> fallback.slug
+                                  THEN $2 ELSE updated_at END
+                          FROM (
+                              SELECT c.slug FROM channels c
+                              JOIN guilds g ON g.id = c.guild_id
+                              LEFT JOIN channel_categories cc ON cc.id = c.category_id
+                              WHERE c.guild_id = $1
+                              ORDER BY CASE WHEN c.slug = g.default_channel_slug THEN 0 ELSE 1 END,
+                                       CASE WHEN c.category_id IS NULL THEN 1 ELSE 0 END,
+                                       COALESCE(cc.position, 9223372036854775807),
+                                       c.position, c.created_at
+                              LIMIT 1
+                          ) AS fallback
+                          WHERE guilds.id = $1
+                          RETURNING default_channel_slug";
+    let db_error = |err: sqlx::Error| AppError::Internal(err.to_string());
 
-    Ok(rows)
+    match pool {
+        DbPool::Postgres(pool) => {
+            let mut tx = pool.begin().await.map_err(db_error)?;
+            let deleted = sqlx::query(delete)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(AppError::NotFound);
+            }
+            sqlx::query(compact)
+                .bind(guild_id)
+                .bind(updated_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            let fallback = sqlx::query_scalar(choose_default)
+                .bind(guild_id)
+                .bind(updated_at)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(fallback)
+        }
+        DbPool::Sqlite(pool) => {
+            let mut tx = pool.begin().await.map_err(db_error)?;
+            let deleted = sqlx::query(delete)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            if deleted.rows_affected() == 0 {
+                return Err(AppError::NotFound);
+            }
+            sqlx::query(compact)
+                .bind(guild_id)
+                .bind(updated_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            let fallback = sqlx::query_scalar(choose_default)
+                .bind(guild_id)
+                .bind(updated_at)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            tx.commit().await.map_err(db_error)?;
+            Ok(fallback)
+        }
+    }
 }
 
 pub async fn reorder_channels(

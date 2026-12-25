@@ -1,3 +1,4 @@
+import { wsClient } from '$lib/ws/client'
 import {
   createCategory as createCategoryApi,
   createChannel as createChannelApi,
@@ -31,6 +32,10 @@ import type {
 } from './types'
 
 let latestLoadRequestToken = 0
+const guildLoads = new Map<
+  string,
+  { pending: Promise<void>; refresh: boolean }
+>()
 
 function unreadChannelKey(guildSlug: string, channelSlug: string): string {
   return `${guildSlug}:${channelSlug}`
@@ -105,6 +110,51 @@ function activateGuildFromCache(guildSlug: string): Channel[] {
   return channelState.channels
 }
 
+function fetchGuildData(guildSlug: string, refresh = false): Promise<void> {
+  const existing = guildLoads.get(guildSlug)
+  if (existing) {
+    existing.refresh ||= refresh
+    return existing.pending
+  }
+
+  const load = { refresh: false, pending: Promise.resolve() }
+  guildLoads.set(guildSlug, load)
+  load.pending = (async () => {
+    try {
+      // Fetch again if a change arrived while an earlier snapshot was loading.
+      do {
+        load.refresh = false
+        try {
+          const [channels, categories] = await Promise.all([
+            listChannelsApi(guildSlug),
+            listCategoriesApi(guildSlug),
+          ])
+          if (guildLoads.get(guildSlug) !== load) return
+          if (load.refresh) continue
+          cacheGuildData(
+            guildSlug,
+            applyUnreadFlags(
+              guildSlug,
+              channels,
+              channelState.unreadByChannelKey,
+            ),
+            categories,
+          )
+          if (channelState.activeGuild === guildSlug) {
+            activateGuildFromCache(guildSlug)
+          }
+        } catch (error) {
+          if (guildLoads.get(guildSlug) !== load) return
+          if (!load.refresh) throw error
+        }
+      } while (load.refresh)
+    } finally {
+      if (guildLoads.get(guildSlug) === load) guildLoads.delete(guildSlug)
+    }
+  })()
+  return load.pending
+}
+
 function channelPermissionOverrideCacheKey(
   guildSlug: string,
   channelSlug: string,
@@ -170,23 +220,14 @@ export const channelState = $state({
     channelState.loading = true
     channelState.error = null
     try {
-      const [channels, categories] = await Promise.all([
-        listChannelsApi(guildSlug),
-        listCategoriesApi(guildSlug),
-      ])
-      if (requestToken !== latestLoadRequestToken) {
+      await fetchGuildData(guildSlug)
+      if (
+        requestToken !== latestLoadRequestToken ||
+        !channelState.cachedChannelsByGuild[guildSlug]
+      ) {
         return channelState.channels
       }
-      channelState.channels = applyUnreadFlags(
-        guildSlug,
-        channels,
-        channelState.unreadByChannelKey,
-      )
-      channelState.categories = categories
-      channelState.activeGuild = guildSlug
-      channelState.loadedByGuild[guildSlug] = true
-      cacheGuildData(guildSlug, channelState.channels, channelState.categories)
-      return channelState.channels
+      return activateGuildFromCache(guildSlug)
     } catch (err) {
       if (requestToken !== latestLoadRequestToken) {
         return channelState.channels
@@ -735,17 +776,7 @@ export const channelState = $state({
   /** Caches a guild's channels without making it the active guild. */
   prefetchChannels: async (guildSlug: string): Promise<void> => {
     if (!guildSlug || channelState.cachedChannelsByGuild[guildSlug]) return
-    const [channels, categories] = await Promise.all([
-      listChannelsApi(guildSlug),
-      listCategoriesApi(guildSlug),
-    ])
-    // A regular load may have filled the cache with newer data meanwhile.
-    if (channelState.cachedChannelsByGuild[guildSlug]) return
-    cacheGuildData(
-      guildSlug,
-      applyUnreadFlags(guildSlug, channels, channelState.unreadByChannelKey),
-      categories,
-    )
+    await fetchGuildData(guildSlug)
   },
 
   orderedChannelsForGuild: (guildSlug: string): Channel[] => {
@@ -781,7 +812,8 @@ export const channelState = $state({
   },
 
   clear: (): void => {
-    latestLoadRequestToken = 0
+    latestLoadRequestToken += 1
+    guildLoads.clear()
     channelState.activeGuild = null
     channelState.channels = []
     channelState.categories = []
@@ -794,4 +826,27 @@ export const channelState = $state({
     channelState.permissionOverridesByChannel = {}
     channelState.error = null
   },
+})
+
+wsClient.subscribe(({ op, d }) => {
+  if (op !== 'guild_update' || typeof d.guild_slug !== 'string') return
+  const guildSlug = d.guild_slug
+  if (d.event === 'channels_changed') {
+    if (
+      channelState.cachedChannelsByGuild[guildSlug] ||
+      guildLoads.has(guildSlug)
+    ) {
+      void fetchGuildData(guildSlug, true).catch(() => {})
+    }
+  } else if (d.event === 'guild_deleted') {
+    guildLoads.delete(guildSlug)
+    delete channelState.cachedChannelsByGuild[guildSlug]
+    delete channelState.cachedCategoriesByGuild[guildSlug]
+    delete channelState.loadedByGuild[guildSlug]
+    if (channelState.activeGuild === guildSlug) {
+      channelState.activeGuild = null
+      channelState.channels = []
+      channelState.categories = []
+    }
+  }
 })

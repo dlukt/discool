@@ -78,6 +78,7 @@ pub async fn create_channel(
         },
     )
     .await?;
+    gateway::notify_channel_list_update(&state.pool, &channel.guild_id, &guild_slug).await;
     Ok((StatusCode::CREATED, Json(json!({ "data": channel }))).into_response())
 }
 
@@ -96,6 +97,7 @@ pub async fn update_channel(
         }
         None => None,
     };
+    let access = state.voice_runtime.session_access.write().await;
     let channel = channel_service::update_channel(
         &state.pool,
         &user.user_id,
@@ -104,6 +106,8 @@ pub async fn update_channel(
         UpdateChannelInput { name },
     )
     .await?;
+    drop(access);
+    gateway::notify_channel_list_update(&state.pool, &channel.guild_id, &guild_slug).await;
     Ok((StatusCode::OK, Json(json!({ "data": channel }))).into_response())
 }
 
@@ -112,9 +116,18 @@ pub async fn delete_channel(
     user: AuthenticatedUser,
     Path((guild_slug, channel_slug)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
+    let access = state.voice_runtime.session_access.write().await;
     let deleted =
         channel_service::delete_channel(&state.pool, &user.user_id, &guild_slug, &channel_slug)
             .await?;
+    gateway::disconnect_deleted_voice_channels(
+        &state.voice_runtime,
+        &deleted.guild_id,
+        Some(&deleted.channel_id),
+    )
+    .await;
+    drop(access);
+    gateway::notify_channel_list_update(&state.pool, &deleted.guild_id, &guild_slug).await;
     Ok((StatusCode::OK, Json(json!({ "data": deleted }))).into_response())
 }
 

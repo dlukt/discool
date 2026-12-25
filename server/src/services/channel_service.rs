@@ -54,6 +54,8 @@ pub struct UpsertChannelPermissionOverrideInput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChannelResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
     pub id: String,
     pub slug: String,
     pub name: String,
@@ -66,6 +68,10 @@ pub struct ChannelResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeleteChannelResponse {
+    #[serde(skip)]
+    pub(crate) guild_id: String,
+    #[serde(skip)]
+    pub(crate) channel_id: String,
     pub deleted_slug: String,
     pub fallback_channel_slug: String,
 }
@@ -290,39 +296,15 @@ pub async fn delete_channel(
         ));
     }
 
-    let rows = channel::delete_channel(pool, &target.id).await?;
-    if rows == 0 {
-        return Err(AppError::NotFound);
-    }
-
     let updated_at = Utc::now().to_rfc3339();
-    channel::compact_channel_positions(pool, &guild.id, &updated_at).await?;
-    let remaining = channel::list_channels_by_guild_id(pool, &guild.id).await?;
-    let fallback_channel_slug = remaining
-        .first()
-        .map(|item| item.slug.clone())
-        .ok_or_else(|| AppError::Internal("Expected at least one remaining channel".to_string()))?;
-
-    let existing_default_exists = remaining
-        .iter()
-        .any(|item| item.slug == guild.default_channel_slug);
-    let next_default = if existing_default_exists {
-        guild.default_channel_slug.clone()
-    } else {
-        fallback_channel_slug.clone()
-    };
-
-    if next_default != guild.default_channel_slug {
-        let default_rows =
-            guild::update_default_channel_slug(pool, &guild.id, &next_default, &updated_at).await?;
-        if default_rows == 0 {
-            return Err(AppError::NotFound);
-        }
-    }
+    let fallback_channel_slug =
+        channel::delete_channel(pool, &guild.id, &target.id, &updated_at).await?;
 
     Ok(DeleteChannelResponse {
+        guild_id: guild.id,
+        channel_id: target.id,
         deleted_slug: target.slug,
-        fallback_channel_slug: next_default,
+        fallback_channel_slug,
     })
 }
 
@@ -567,6 +549,7 @@ pub async fn delete_channel_permission_override(
 
 fn to_channel_response(channel: Channel, default_channel_slug: &str) -> ChannelResponse {
     ChannelResponse {
+        guild_id: channel.guild_id,
         id: channel.id,
         slug: channel.slug.clone(),
         name: channel.name,

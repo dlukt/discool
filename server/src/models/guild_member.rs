@@ -118,6 +118,27 @@ pub async fn remove_guild_member(
     Ok(rows)
 }
 
+pub async fn list_guild_user_ids(pool: &DbPool, guild_id: &str) -> Result<Vec<String>, AppError> {
+    // Older guilds may not have a membership row for their owner.
+    let query = "SELECT user_id FROM guild_members WHERE guild_id = $1
+                 UNION SELECT owner_id FROM guilds WHERE id = $1";
+    match pool {
+        DbPool::Postgres(pool) => {
+            sqlx::query_scalar(query)
+                .bind(guild_id)
+                .fetch_all(pool)
+                .await
+        }
+        DbPool::Sqlite(pool) => {
+            sqlx::query_scalar(query)
+                .bind(guild_id)
+                .fetch_all(pool)
+                .await
+        }
+    }
+    .map_err(|err| AppError::Internal(err.to_string()))
+}
+
 pub async fn list_guild_member_profiles(
     pool: &DbPool,
     guild_id: &str,

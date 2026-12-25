@@ -42,6 +42,8 @@ import type {
   UpdateGuildRoleInput,
 } from './types'
 
+let latestGuildLoad = 0
+
 function parseGuildUpdateGuildSlug(envelope: WsEnvelope): string | null {
   if (envelope.op !== 'guild_update') return null
   const payload = envelope.d
@@ -184,16 +186,18 @@ export const guildState = $state({
   },
 
   loadGuilds: async (force = false): Promise<Guild[]> => {
-    if (guildState.loading) return guildState.guilds
-    if (guildState.loaded && !force) return guildState.guilds
+    if (!force && (guildState.loading || guildState.loaded))
+      return guildState.guilds
 
+    const request = ++latestGuildLoad
     guildState.loading = true
     guildState.error = null
     try {
+      const loadedGuilds = await listGuildsApi()
+      if (request !== latestGuildLoad) return guildState.guilds
       const unreadByGuildSlug = new Map(
         guildState.guilds.map((guild) => [guild.slug, guild.hasUnreadActivity]),
       )
-      const loadedGuilds = await listGuildsApi()
       guildState.guilds = applyGuildOrder(
         loadedGuilds.map((guild) => ({
           ...guild,
@@ -204,11 +208,12 @@ export const guildState = $state({
       guildState.loaded = true
       return guildState.guilds
     } catch (err) {
+      if (request !== latestGuildLoad) return guildState.guilds
       guildState.error =
         err instanceof Error ? err.message : 'Failed to load guilds'
       throw err
     } finally {
-      guildState.loading = false
+      if (request === latestGuildLoad) guildState.loading = false
     }
   },
 
@@ -528,6 +533,7 @@ export const guildState = $state({
   },
 
   clear: (): void => {
+    latestGuildLoad += 1
     guildState.guilds = []
     guildState.loading = false
     guildState.saving = false
@@ -542,7 +548,12 @@ export const guildState = $state({
 wsClient.subscribe((envelope) => {
   const guildSlug = parseGuildUpdateGuildSlug(envelope)
   if (!guildSlug) return
-  delete guildState.memberRoleDataByGuild[guildSlug]
-  delete guildState.bansByGuild[guildSlug]
+  if (envelope.d.event !== 'channels_changed') {
+    delete guildState.memberRoleDataByGuild[guildSlug]
+    delete guildState.bansByGuild[guildSlug]
+  }
+  if (envelope.d.event === 'guild_deleted') {
+    delete guildState.rolesByGuild[guildSlug]
+  }
   void guildState.loadGuilds(true).catch(() => {})
 })
