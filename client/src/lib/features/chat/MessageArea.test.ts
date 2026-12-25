@@ -399,6 +399,7 @@ vi.mock('$lib/features/voice/voiceStore.svelte', () => ({
 }))
 
 import { PERMISSION_DENIED_MESSAGE } from '$lib/feedback/userFacingError'
+import { clearDrafts, drafts } from './drafts'
 import MessageArea from './MessageArea.svelte'
 
 function seedChannelMessages(channelKey: string, count: number): void {
@@ -503,6 +504,7 @@ describe('MessageArea', () => {
     messageState.loadOlderDmHistory.mockClear()
     messageState.setScrollTop.mockClear()
     messageState.setScrollTopForDm.mockClear()
+    clearDrafts()
     messageState.scrollTopForChannel.mockClear()
     messageState.scrollTopForDm.mockClear()
     messageState.addPendingNew.mockClear()
@@ -986,6 +988,55 @@ describe('MessageArea', () => {
     expect(composer.value).toBe('for general only')
     await view.rerender(props('random'))
     expect(composer.value).toBe('')
+  })
+
+  it('returns to the draft after editing another message', async () => {
+    seedChannelMessages('lobby:general', 1)
+    messageState.version += 1
+    const view = render(MessageArea, {
+      mode: 'channel',
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    })
+    const composer = view.getByTestId(
+      'message-composer-input',
+    ) as HTMLTextAreaElement
+    await fireEvent.input(composer, { target: { value: 'unfinished' } })
+    await fireEvent.click(view.getByRole('button', { name: 'Edit message' }))
+    expect(composer.value).toBe('message-0')
+    await fireEvent.keyDown(composer, { key: 'Escape' })
+    expect(composer.value).toBe('unfinished')
+  })
+
+  it('keeps the draft when the layout replaces the component', async () => {
+    const props = {
+      mode: 'channel' as const,
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+      displayName: 'Alice',
+      isAdmin: false,
+      showRecoveryNudge: false,
+    }
+    const input = (view: { getByTestId: (id: string) => HTMLElement }) =>
+      view.getByTestId('message-composer-input') as HTMLTextAreaElement
+    const portrait = render(MessageArea, props)
+    await fireEvent.input(input(portrait), { target: { value: 'half a tho' } })
+
+    // As in the shell: the new layout is there before the old one is gone.
+    const landscape = render(MessageArea, {
+      props,
+      target: document.body.appendChild(document.createElement('div')),
+    })
+    const landscapeComposer = () =>
+      input(within(landscape.container as HTMLElement))
+    expect(landscapeComposer().value).toBe('half a tho')
+    portrait.unmount()
+    await fireEvent.input(landscapeComposer(), { target: { value: '' } })
+    landscape.unmount()
+    expect(drafts.size).toBe(0)
   })
 
   it('does not let a finished upload clear what was typed since', async () => {

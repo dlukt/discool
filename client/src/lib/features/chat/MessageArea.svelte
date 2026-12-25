@@ -42,6 +42,7 @@ import {
 } from '$lib/feedback/userFacingError'
 import { wsClient } from '$lib/ws/client'
 import type { WsLifecycleState } from '$lib/ws/protocol'
+import { drafts } from './drafts'
 import MessageBubble from './MessageBubble.svelte'
 import { renderMessageMarkdown } from './messageMarkdown'
 import { type ChatAuthorInput, messageState } from './messageStore.svelte'
@@ -208,7 +209,6 @@ let activeDmSlug = $derived(mode === 'dm' ? activeDm?.trim() || null : null)
 // This component stays mounted while the conversation changes, so unsent text
 // has to be put away with the conversation it was written for. Otherwise Enter
 // would send it to whoever is on screen next.
-const drafts = new Map<string, string>()
 let composerKey: string | null = null
 // The upload the composer is waiting for. Leaving the conversation lets go of
 // it, so when it finishes it no longer touches what was typed since.
@@ -217,26 +217,38 @@ let activeUpload: symbol | null = null
 /** Hands text that could not be sent back to its conversation. */
 function restoreDraft(key: string | null, text: string): void {
   if (!key || !text) return
-  if (channelKey !== key) {
+  if (composerKey !== key) {
     if (!drafts.has(key)) drafts.set(key, text)
   } else if (!composerValue && !composerEdit) {
     composerValue = text
   }
 }
 
+/**
+ * Mirrors the composer into the draft store. Done while typing, not on the way
+ * out: when the layout changes, the replacement reads the store before this
+ * instance is torn down.
+ */
+function syncDraft(): void {
+  // Text of a message being edited is not a draft; leave the real one alone.
+  if (!composerKey || composerEdit) return
+  // Neither is text that is already on its way with an upload.
+  if (composerValue && !activeUpload) drafts.set(composerKey, composerValue)
+  else drafts.delete(composerKey)
+}
+
+$effect(() => {
+  void composerValue
+  untrack(syncDraft)
+})
+
 $effect.pre(() => {
   const nextKey = channelKey
   untrack(() => {
     if (nextKey === composerKey) return
-    if (composerKey) {
-      // Text of a message being edited, or already on its way with an upload,
-      // is not a draft.
-      const isDraft = composerValue && !composerEdit && !activeUpload
-      if (isDraft) drafts.set(composerKey, composerValue)
-      else drafts.delete(composerKey)
-    }
-    composerKey = nextKey
+    syncDraft()
     activeUpload = null
+    composerKey = nextKey
     composerEdit = null
     composerValue = nextKey ? (drafts.get(nextKey) ?? '') : ''
     composerSelection = { start: 0, end: 0 }
@@ -824,8 +836,7 @@ async function sendComposerMessage() {
       composerValue,
     )
     if (sent) {
-      composerValue = ''
-      composerEdit = null
+      leaveEditMode()
       composerSelection = { start: 0, end: 0 }
       resetTypingStartThrottle()
       setOperationStatus('Saved.', 'default', OPERATION_STATUS_AUTO_CLEAR_MS)
@@ -850,6 +861,7 @@ async function sendComposerMessage() {
     const upload = Symbol('upload')
     const isCurrent = () => activeUpload === upload
     activeUpload = upload
+    syncDraft()
     attachmentUploadInFlight = true
     attachmentUploadProgress = 0
     try {
@@ -883,6 +895,7 @@ async function sendComposerMessage() {
     } finally {
       if (isCurrent()) {
         activeUpload = null
+        syncDraft()
         attachmentUploadInFlight = false
         attachmentUploadProgress = null
       }
@@ -913,7 +926,7 @@ async function sendComposerMessage() {
     return messageState.sendDmMessage(target.dm, contentToSend, author)
   }
   const settle = (): void => {
-    if (channelKey !== target.key) {
+    if (composerKey !== target.key) {
       if (target.key && drafts.get(target.key) === contentToSend) {
         drafts.delete(target.key)
       }
@@ -978,9 +991,14 @@ function startEditingMessage(message: ChatMessage): void {
   })
 }
 
-function cancelComposerEdit(): void {
+/** Back to whatever was being written before the edit began. */
+function leaveEditMode(): void {
   composerEdit = null
-  composerValue = ''
+  composerValue = (composerKey && drafts.get(composerKey)) || ''
+}
+
+function cancelComposerEdit(): void {
+  leaveEditMode()
   composerSelection = { start: 0, end: 0 }
   resetTypingStartThrottle()
   composerInput?.focus()
@@ -1460,7 +1478,8 @@ function jumpToPresent(): void {
   } else if (isDmMode && activeDmSlug) {
     messageState.clearPendingNewForDm(activeDmSlug)
   }
-  composerInput?.focus()
+  // On touch devices this would open the keyboard over the messages.
+  if (window.matchMedia?.('(pointer: fine)').matches) composerInput?.focus()
 }
 
 async function jumpToChannelMessage(messageId: string): Promise<void> {
@@ -1853,6 +1872,8 @@ onMount(() => {
     clearMuteStatusRefreshTimer()
     clearHighlightResetTimer()
     rowObserver?.disconnect()
+    composerKey = null
+    activeUpload = null
     unsubscribeLifecycle()
     unsubscribeEnvelopes()
   }

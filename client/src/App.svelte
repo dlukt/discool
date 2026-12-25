@@ -11,6 +11,7 @@ import SetupPage from '$lib/components/SetupPage.svelte'
 // biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import ToastViewport from '$lib/components/ToastViewport.svelte'
 import { channelState } from '$lib/features/channel/channelStore.svelte'
+import { clearDrafts } from '$lib/features/chat/drafts'
 import { dmState } from '$lib/features/dm/dmStore.svelte'
 import {
   getInviteMetadata,
@@ -37,7 +38,6 @@ import {
 import RecoveryPrompt from '$lib/features/identity/RecoveryPrompt.svelte'
 import { presenceState } from '$lib/features/members/presenceStore.svelte'
 import { clearMedia } from '$lib/media.svelte'
-// biome-ignore lint/correctness/noUnusedImports: Used in Svelte markup; Biome doesn't detect template usage.
 import { currentRoute } from './routes/currentRoute.svelte'
 import {
   createAuthenticatedRoutes,
@@ -281,6 +281,9 @@ $effect(() => {
     dmState.clearAll()
     blockState.clearAll()
     clearMedia()
+    clearDrafts()
+    // Otherwise the next sign-in starts out on the previous user's route.
+    currentRoute.route = null
     initialRouteResolved = false
     shellBootstrapping = true
   })
