@@ -987,17 +987,40 @@ $effect(() => {
 })
 
 // Navigation does not end a call, but losing the guild or the channel does.
+let lastCallChannel: { guild: string; slug: string; id: string } | null = null
 $effect(() => {
   if (!voiceGuild || !voiceChannel) return
   const guildGone =
     guildState.loaded &&
     !guildState.loading &&
     guildState.bySlug(voiceGuild) === null
+  if (guildGone) {
+    untrack(() => voiceState.disconnect())
+    return
+  }
+
   const channels = channelState.cachedChannelsByGuild[voiceGuild]
-  const channelGone =
-    channels !== undefined &&
-    !channels.some((channel) => channel.slug === voiceChannel)
-  if (guildGone || channelGone) untrack(() => voiceState.disconnect())
+  if (!channels) return
+  const current = channels.find((channel) => channel.slug === voiceChannel)
+  if (current) {
+    lastCallChannel = { guild: voiceGuild, slug: voiceChannel, id: current.id }
+    return
+  }
+
+  // Calls go by slug, so a renamed channel has to be joined again.
+  const renamedId =
+    lastCallChannel?.guild === voiceGuild &&
+    lastCallChannel.slug === voiceChannel
+      ? lastCallChannel.id
+      : null
+  const renamed = channels.find((channel) => channel.id === renamedId)
+  untrack(() => {
+    if (renamed && voiceState.isInCall()) {
+      voiceState.activateVoiceChannel(voiceGuild, renamed.slug)
+    } else {
+      voiceState.disconnect()
+    }
+  })
 })
 
 $effect(() => {

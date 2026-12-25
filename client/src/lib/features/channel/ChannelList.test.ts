@@ -75,8 +75,6 @@ const {
   }
 
   const voiceState = {
-    activeGuildSlug: null as string | null,
-    activeChannelSlug: null as string | null,
     activateVoiceChannel: vi.fn(),
     participantsForChannel: vi.fn((guildSlug: string, channelSlug: string) => {
       return (
@@ -145,8 +143,6 @@ import ChannelList from './ChannelList.svelte'
 
 describe('ChannelList', () => {
   beforeEach(() => {
-    voiceState.activeGuildSlug = null
-    voiceState.activeChannelSlug = null
     voiceState.activateVoiceChannel.mockClear()
     vi.clearAllMocks()
     clearVoiceParticipants()
@@ -461,30 +457,6 @@ describe('ChannelList', () => {
       'lobby',
       'team-voice',
     )
-  })
-
-  it('rejoins the call under the new slug when its channel is renamed', async () => {
-    voiceState.activeGuildSlug = 'lobby'
-    voiceState.activeChannelSlug = 'team-voice'
-    channelState.updateChannel.mockResolvedValue({ slug: 'war-room' })
-    const { getByRole, getByTestId, getByLabelText } = render(ChannelList, {
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-    })
-
-    await fireEvent.contextMenu(getByTestId('channel-item-team-voice'))
-    await fireEvent.click(getByRole('menuitem', { name: 'Edit channel' }))
-    await fireEvent.input(getByLabelText('Channel name'), {
-      target: { value: 'War room' },
-    })
-    await fireEvent.submit(getByTestId('rename-channel-form'))
-
-    await waitFor(() => {
-      expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
-        'lobby',
-        'war-room',
-      )
-    })
   })
 
   it('renders voice participant avatars, overflow chip, count, and occupancy aria text', () => {

@@ -485,17 +485,10 @@ async function handleRenameSubmit(event: SubmitEvent) {
   try {
     const guildSlug = activeGuild
     const previousSlug = renameTarget.slug
-    const inCall =
-      voiceState.activeGuildSlug === guildSlug &&
-      voiceState.activeChannelSlug === previousSlug
     const updated = await channelState.updateChannel(guildSlug, previousSlug, {
       name: renameName.trim(),
     })
     closeRenameDialog()
-    // Calls go by slug, so a renamed channel has to be joined again.
-    if (inCall && updated.slug !== previousSlug) {
-      voiceState.activateVoiceChannel(guildSlug, updated.slug)
-    }
     const stillOpen =
       guildSlug === activeGuild && previousSlug === activeChannel
     if (stillOpen && updated.slug !== previousSlug) {

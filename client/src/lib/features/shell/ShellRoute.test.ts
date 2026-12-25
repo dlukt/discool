@@ -1,4 +1,6 @@
 import { fireEvent, render, waitFor } from '@testing-library/svelte'
+import { flushSync } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { routerGoto } = vi.hoisted(() => ({
@@ -512,6 +514,10 @@ describe('ShellRoute', () => {
     voiceState.statusMessage = null
     voiceState.activeGuildSlug = null
     voiceState.activeChannelSlug = null
+    voiceState.isInCall.mockReset()
+    voiceState.isInCall.mockImplementation(
+      () => voiceState.activeChannelSlug !== null,
+    )
     voiceState.activeChannelParticipants.mockReset()
     voiceState.activeChannelParticipants.mockReturnValue([])
     voiceState.setParticipantVolume.mockClear()
@@ -804,6 +810,69 @@ describe('ShellRoute', () => {
     channelState.channelsByGuild.lobby = createLobbyChannels()
     render(ShellRoute, buildProps())
     await waitFor(() => {
+      expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('when a channel is renamed during a call', () => {
+    // The mocked store is not reactive, so tell the shell about each rename.
+    const revision = new SvelteMap<string, number>()
+
+    function renameChannel(slug: string, nextSlug: string) {
+      channelState.channelsByGuild.lobby =
+        channelState.channelsByGuild.lobby.map((channel) =>
+          channel.slug === slug ? { ...channel, slug: nextSlug } : channel,
+        )
+      revision.set('lobby', (revision.get('lobby') ?? 0) + 1)
+      flushSync()
+    }
+
+    beforeEach(() => {
+      const spy = vi
+        .spyOn(channelState, 'cachedChannelsByGuild', 'get')
+        .mockImplementation(() => {
+          revision.get('lobby')
+          return channelState.channelsByGuild
+        })
+      return () => spy.mockRestore()
+    })
+
+    it('rejoins under the new slug', () => {
+      joinVoice()
+      render(ShellRoute, buildProps())
+      flushSync()
+
+      renameChannel('standup', 'war-room')
+
+      expect(voiceState.activateVoiceChannel).toHaveBeenCalledTimes(1)
+      expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
+        'lobby',
+        'war-room',
+      )
+      expect(voiceState.disconnect).not.toHaveBeenCalled()
+    })
+
+    it('keeps the call when it is in another channel', () => {
+      joinVoice()
+      channelState.channelsByGuild.lobby.push(createVoiceChannel('games'))
+      render(ShellRoute, buildProps())
+      flushSync()
+
+      renameChannel('games', 'arcade')
+
+      expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+      expect(voiceState.disconnect).not.toHaveBeenCalled()
+    })
+
+    it('does not retry a join that gave up', () => {
+      joinVoice()
+      voiceState.isInCall.mockReturnValue(false)
+      render(ShellRoute, buildProps())
+      flushSync()
+
+      renameChannel('standup', 'war-room')
+
+      expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
       expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
     })
   })
