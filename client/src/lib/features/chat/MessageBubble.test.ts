@@ -223,6 +223,96 @@ describe('MessageBubble', () => {
     expect(link?.getAttribute('rel')).toContain('noopener')
   })
 
+  it.each([
+    'if a < b && c > d',
+    `it's "quoted"`,
+    'typed &lt;b&gt; &amp; &#39; &copy;',
+    '<b>bold</b> <i>italic</i>',
+    '<img src="/x.png" onerror="alert(1)">',
+    '<script>alert(1)</script>',
+    '<style>body { display: none }</style>',
+    '<form action="/logout"><button>Click</button></form>',
+    '<!-- comment -->',
+    '<svg onload=alert(1)>',
+    '<div',
+  ])('shows %s exactly as typed', (typed) => {
+    const { getByTestId } = render(MessageBubble, {
+      message: makeMessage({ content: typed }),
+      currentUserId: 'user-1',
+    })
+
+    const content = getByTestId('message-content-message-1')
+    expect(content.textContent?.trim()).toBe(typed)
+    // One paragraph of text and nothing the author could have injected.
+    expect(content.querySelectorAll('*')).toHaveLength(1)
+    expect(content.querySelector('p')).toBeInTheDocument()
+  })
+
+  it('shows HTML as text inside every kind of markdown block', () => {
+    const { getByTestId } = render(MessageBubble, {
+      message: makeMessage({
+        content:
+          '# <u>h</u>\n> <u>quote</u>\n\n- <u>item</u>\n\n| <u>th</u> |\n|-|\n| <u>td</u> |\n\n**<u>strong</u>** [<u>link</u>](https://example.com)',
+      }),
+      currentUserId: 'user-1',
+    })
+
+    const content = getByTestId('message-content-message-1')
+    expect(content.querySelector('u')).toBeNull()
+    for (const [selector, text] of [
+      ['h1', '<u>h</u>'],
+      ['blockquote', '<u>quote</u>'],
+      ['li', '<u>item</u>'],
+      ['th', '<u>th</u>'],
+      ['td', '<u>td</u>'],
+      ['strong', '<u>strong</u>'],
+      ['a', '<u>link</u>'],
+    ]) {
+      expect(content.querySelector(selector)?.textContent?.trim()).toBe(text)
+    }
+  })
+
+  it('keeps line breaks and markdown between HTML tags', () => {
+    const { getByTestId } = render(MessageBubble, {
+      message: makeMessage({ content: '<div>\n**bold**\n</div>' }),
+      currentUserId: 'user-1',
+    })
+
+    const content = getByTestId('message-content-message-1')
+    expect(content.querySelectorAll('br')).toHaveLength(2)
+    expect(content.querySelector('strong')?.textContent).toBe('bold')
+  })
+
+  it('drops the backslash of an escaped character', () => {
+    const { getByTestId } = render(MessageBubble, {
+      message: makeMessage({ content: '\\<b> \\*not italic\\* \\&lt;' }),
+      currentUserId: 'user-1',
+    })
+
+    const content = getByTestId('message-content-message-1')
+    expect(content.textContent?.trim()).toBe('<b> *not italic* &lt;')
+    expect(content.querySelector('em')).toBeNull()
+  })
+
+  it('shows code and links with special characters as typed', () => {
+    const { getByTestId } = render(MessageBubble, {
+      message: makeMessage({
+        content:
+          '`a -> &lt;b&gt;`\n\n```\nfn f() -> Vec<u8> { "&amp;" }\n```\n\nhttps://example.com/?a=1&b=2',
+      }),
+      currentUserId: 'user-1',
+    })
+
+    const content = getByTestId('message-content-message-1')
+    expect(content.querySelector('p code')?.textContent).toBe('a -> &lt;b&gt;')
+    expect(content.querySelector('pre code')?.textContent?.trim()).toBe(
+      'fn f() -> Vec<u8> { "&amp;" }',
+    )
+    const link = content.querySelector('a')
+    expect(link?.getAttribute('href')).toBe('https://example.com/?a=1&b=2')
+    expect(link?.textContent).toBe('https://example.com/?a=1&b=2')
+  })
+
   it('ignores unsafe code fence language attributes', () => {
     const { getByTestId } = render(MessageBubble, {
       message: makeMessage({

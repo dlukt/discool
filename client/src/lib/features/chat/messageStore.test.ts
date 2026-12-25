@@ -378,7 +378,7 @@ describe('messageState', () => {
         author_display_name: 'Alice',
         author_avatar_color: '#3366ff',
         author_role_color: '#3366ff',
-        content: 'Hello &lt;b&gt;team&lt;/b&gt;',
+        content: 'Hello <b>team</b>',
         is_system: false,
         created_at: '2026-02-28T00:00:00Z',
         updated_at: '2026-02-28T00:00:00Z',
@@ -401,7 +401,7 @@ describe('messageState', () => {
     expect(reconciled).toHaveLength(1)
     expect(reconciled[0]?.id).toBe('message-1')
     expect(reconciled[0]?.optimistic).toBe(false)
-    expect(reconciled[0]?.content).toBe('Hello &lt;b&gt;team&lt;/b&gt;')
+    expect(reconciled[0]?.content).toBe('Hello <b>team</b>')
     expect(reconciled[0]?.embeds).toEqual([
       {
         id: 'embed-1',
