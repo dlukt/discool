@@ -131,6 +131,8 @@ pub struct MessageResponse {
     pub author_display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_avatar_url: Option<String>,
     pub author_role_color: String,
     pub content: String,
     pub is_system: bool,
@@ -982,6 +984,7 @@ async fn build_message_response(
         id: message.id,
         guild_slug: guild.slug.clone(),
         channel_slug: channel.slug.clone(),
+        author_avatar_url: profile.avatar_url(),
         author_user_id: profile.user_id,
         author_username: profile.username,
         author_display_name: display_name,

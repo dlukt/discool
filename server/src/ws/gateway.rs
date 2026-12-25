@@ -13,7 +13,10 @@ use crate::{
     AppError,
     config::AttachmentConfig,
     db::DbPool,
-    models::{channel, guild, guild_member},
+    models::{
+        channel, guild,
+        guild_member::{self, UserProfile},
+    },
     services::{dm_service, message_service, moderation_service, presence_service},
     webrtc::{
         signaling::{
@@ -659,33 +662,29 @@ async fn build_voice_state_update_payload(
         return Ok(None);
     };
     let member_profiles = guild_member::list_guild_member_profiles(pool, &guild_record.id).await?;
-    let mut profile_by_user: HashMap<String, (String, Option<String>, Option<String>)> =
-        HashMap::with_capacity(member_profiles.len());
-    for profile in member_profiles {
-        profile_by_user.insert(
-            profile.user_id,
-            (profile.username, profile.display_name, profile.avatar_color),
-        );
-    }
+    let profile_by_user: HashMap<String, UserProfile> = member_profiles
+        .into_iter()
+        .map(|member| (member.user_id.clone(), UserProfile::from(member)))
+        .collect();
 
     let participant_states = voice_runtime.participants_for_channel(guild_slug, channel_slug);
     let mut participants = Vec::with_capacity(participant_states.len());
     for participant in participant_states {
-        let profile = profile_by_user.get(&participant.user_id);
-        let (username, display_name, avatar_color) = if let Some(profile) = profile {
-            (profile.0.clone(), profile.1.clone(), profile.2.clone())
-        } else if let Some(profile) =
-            guild_member::find_user_profile_by_id(pool, &participant.user_id).await?
-        {
-            (profile.username, profile.display_name, profile.avatar_color)
-        } else {
-            (participant.user_id.clone(), None, None)
+        let profile = match profile_by_user.get(&participant.user_id) {
+            Some(profile) => Some(profile.clone()),
+            None => guild_member::find_user_profile_by_id(pool, &participant.user_id).await?,
+        };
+        let avatar_url = profile.as_ref().and_then(UserProfile::avatar_url);
+        let (username, display_name, avatar_color) = match profile {
+            Some(profile) => (profile.username, profile.display_name, profile.avatar_color),
+            None => (participant.user_id.clone(), None, None),
         };
         participants.push(VoiceParticipantPayload {
             user_id: participant.user_id,
             username,
             display_name,
             avatar_color,
+            avatar_url,
             is_muted: participant.is_muted,
             is_deafened: participant.is_deafened,
             is_speaking: participant.is_speaking,

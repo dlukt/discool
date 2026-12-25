@@ -1,14 +1,14 @@
 use axum::{
     Json,
-    body::Body,
     extract::rejection::JsonRejection,
-    extract::{Multipart, Path, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{Multipart, Path, Query, State},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 use serde_json::json;
 
+use super::{REVALIDATE_IMAGE, VERSIONED_IMAGE, image_response};
 use crate::{
     AppError, AppState,
     middleware::auth::AuthenticatedUser,
@@ -44,6 +44,11 @@ pub struct RecoveryEmailEncryptionContextRequest {
 pub struct BlockUserRequest {
     #[serde(alias = "user_id")]
     pub blocked_user_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserAvatarQuery {
+    pub v: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,21 +268,33 @@ pub async fn get_avatar(
     State(state): State<AppState>,
     user: AuthenticatedUser,
 ) -> Result<Response, AppError> {
-    let (bytes, mime) =
+    let avatar =
         user_profile_service::load_avatar(&state.pool, &state.config.avatar, &user.user_id).await?;
+    image_response(avatar.bytes, &avatar.mime, REVALIDATE_IMAGE)
+}
 
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        mime.parse()
-            .map_err(|_| AppError::Internal("Invalid avatar MIME type".to_string()))?,
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("private, max-age=0, must-revalidate"),
-    );
-    Ok(response)
+pub async fn get_user_avatar(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Path(user_id): Path<String>,
+    Query(query): Query<UserAvatarQuery>,
+) -> Result<Response, AppError> {
+    let avatar = user_profile_service::load_avatar_for_viewer(
+        &state.pool,
+        &state.config.avatar,
+        &user.user_id,
+        &user_id,
+    )
+    .await?;
+
+    // An outdated URL still gets the current image, but must not keep it.
+    let is_current = query.v.is_some() && query.v == avatar.version;
+    let cache_control = if is_current {
+        VERSIONED_IMAGE
+    } else {
+        REVALIDATE_IMAGE
+    };
+    image_response(avatar.bytes, &avatar.mime, cache_control)
 }
 
 #[cfg(test)]

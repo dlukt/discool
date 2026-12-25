@@ -21,6 +21,7 @@ function conversation(slug: string, displayName: string, unread: boolean) {
       username: displayName.toLowerCase(),
       displayName,
       avatarColor: '#22aa88',
+      avatarUrl: `https://cdn.test/${slug}.png`,
     },
     lastMessagePreview: `Hi from ${displayName}`,
     hasUnreadActivity: unread,
@@ -41,6 +42,10 @@ describe('DMList', () => {
     const open = getByTestId('dm-list-item-dm-1')
     expect(open).toHaveAttribute('href', '/dm/dm-1')
     expect(open).toHaveAttribute('aria-current', 'page')
+    expect(open.querySelector('img')).toHaveAttribute(
+      'src',
+      'https://cdn.test/dm-1.png',
+    )
     expect(queryByTestId('dm-unread-badge-dm-1')).not.toBeInTheDocument()
 
     const unread = getByTestId('dm-list-item-dm-2')

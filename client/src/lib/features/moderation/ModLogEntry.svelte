@@ -1,5 +1,7 @@
 <script lang="ts">
 // biome-ignore-all lint/correctness/noUnusedVariables: Svelte template usage isn't detected reliably.
+// biome-ignore-all lint/correctness/noUnusedImports: Svelte template usage isn't detected reliably.
+import Avatar from '$lib/components/Avatar.svelte'
 import type { ModerationLogEntry } from './moderationApi'
 
 type Props = {
@@ -52,13 +54,11 @@ function formatTimestamp(value: string): string {
         @{entry.actorUsername}
       </p>
     </div>
-    <span
-      class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-black"
-      style={`background-color: ${entry.actorAvatarColor ?? '#99aab5'};`}
-      aria-hidden="true"
-    >
-      {entry.actorDisplayName.slice(0, 1).toUpperCase()}
-    </span>
+    <Avatar
+      name={entry.actorDisplayName}
+      color={entry.actorAvatarColor}
+      src={entry.actorAvatarUrl}
+    />
   </div>
 
   <div class="mb-2 flex flex-wrap items-center gap-2 text-xs">

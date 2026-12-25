@@ -34,7 +34,7 @@ let avatarInitial = $derived(
       {#if props.guildIconUrl}
         <img
           onerror={(event) => {
-            // The icon endpoint needs a session, which this visitor may not have.
+            // The invite may have been used up or revoked in the meantime.
             if (event.currentTarget instanceof HTMLElement) {
               event.currentTarget.hidden = true
             }

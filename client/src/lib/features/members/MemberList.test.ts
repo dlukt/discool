@@ -11,6 +11,7 @@ const { guildState, memberDataByGuild, presenceStatuses, identityState } =
           username: string
           displayName: string
           avatarColor?: string
+          avatarUrl?: string
           presenceStatus: 'online' | 'idle' | 'offline'
           highestRoleColor: string
           roleIds: string[]
@@ -198,12 +199,14 @@ const moderationApi = vi.hoisted(() => ({
     reporterUsername: 'viewer',
     reporterDisplayName: 'Role Manager',
     reporterAvatarColor: '#3366ff',
+    reporterAvatarUrl: null,
     targetType: 'user' as const,
     targetMessageId: null,
     targetUserId: 'user-default',
     targetUsername: 'general-user',
     targetDisplayName: 'General User',
     targetAvatarColor: '#99aab5',
+    targetAvatarUrl: null,
     targetMessagePreview: null,
     reason: 'abusive behavior',
     category: 'harassment' as const,
@@ -324,6 +327,7 @@ function seedGuildData() {
         username: 'alpha-helper',
         displayName: 'Alpha Helper',
         avatarColor: '#22aa88',
+        avatarUrl: 'https://cdn.test/alpha.png',
         presenceStatus: 'online',
         highestRoleColor: '#22aa88',
         roleIds: ['role-helper'],
@@ -447,6 +451,11 @@ describe('MemberList', () => {
       getByTestId('member-status-dot-user-helper-offline').className,
     ).not.toContain('bg-positive')
     expect(helperOnline).toHaveAttribute('title', '@alpha-helper · Online')
+    expect(helperOnline.querySelector('img')).toHaveAttribute(
+      'src',
+      'https://cdn.test/alpha.png',
+    )
+    expect(helperOffline.querySelector('img')).toBeNull()
   })
 
   it('opens popover from keyboard shortcut and preserves delegated role assignment flow', async () => {

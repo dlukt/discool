@@ -642,6 +642,22 @@ async fn add_guild_member(pool: &sqlx::SqlitePool, guild_id: &str, user_id: &str
     .unwrap();
 }
 
+/// The smallest upload the server takes for a PNG; `marker` tells images apart.
+fn png_bytes(marker: u8) -> Vec<u8> {
+    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, marker]
+}
+
+async fn upload_png(addr: &str, path: &str, field: &str, marker: u8, token: &str) -> String {
+    let boundary = "----discool-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend(png_bytes(marker));
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    http_post_multipart_with_bearer(addr, path, boundary, &body, token).await
+}
+
 fn write_server_config_with_db_url(
     path: &Path,
     host: &str,
@@ -4171,6 +4187,75 @@ async fn invite_path_serves_open_graph_metadata_for_valid_invites() {
 }
 
 #[tokio::test]
+async fn guild_icon_is_visible_through_an_active_invite_and_to_members() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    write_server_config(&dir.join("config.toml"), "127.0.0.1", port, None);
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let owner_token = register_and_authenticate(&addr, "icon-owner", [1u8; 32]).await;
+    let member_token = register_and_authenticate(&addr, "icon-member", [2u8; 32]).await;
+
+    let guild_body = json!({ "name": "Icon Guild" }).to_string();
+    let res = http_post_with_bearer(&addr, "/api/v1/guilds", &guild_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let guild: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let guild_slug = guild["data"]["slug"].as_str().unwrap();
+    let guild_icon_path = format!("/api/v1/guilds/{guild_slug}/icon");
+
+    let invite_body = json!({ "type": "single_use" }).to_string();
+    let invites_path = format!("/api/v1/guilds/{guild_slug}/invites");
+    let res = http_post_with_bearer(&addr, &invites_path, &invite_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let invite: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let invite_code = invite["data"]["code"].as_str().unwrap();
+    let invite_path = format!("/api/v1/invites/{invite_code}");
+    let invite_icon_path = format!("{invite_path}/icon");
+
+    let res = http_response(&addr, &invite_path).await;
+    let metadata: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert!(metadata["data"]["guild_icon_url"].is_null());
+    assert_eq!(http_status(&addr, &invite_icon_path).await, 404);
+
+    let res = upload_png(&addr, &guild_icon_path, "icon", 7, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+
+    // Whoever follows the invite has no session.
+    let res = http_response(&addr, &invite_path).await;
+    let metadata: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(metadata["data"]["guild_icon_url"], json!(invite_icon_path));
+    let res = http_response(&addr, &invite_icon_path).await;
+    assert_eq!(response_status(&res), 200);
+    assert_eq!(
+        response_header(&res, "content-type").as_deref(),
+        Some("image/png")
+    );
+    let res = http_response(&addr, &format!("/invite/{invite_code}")).await;
+    assert!(response_body(&res).contains(&invite_icon_path));
+
+    assert_eq!(http_status(&addr, &guild_icon_path).await, 401);
+    let res = http_response_with_bearer(&addr, &guild_icon_path, &member_token).await;
+    assert_eq!(response_status(&res), 403);
+
+    // Joining uses the invite up, and from then on the guild's own URL works.
+    let join_path = format!("{invite_path}/join");
+    let res = http_post_with_bearer(&addr, &join_path, "{}", &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let joined: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(joined["data"]["guild_icon_url"], json!(guild_icon_path));
+    let res = http_get_bytes_with_bearer(&addr, &guild_icon_path, &member_token).await;
+    let (header, body) = response_header_and_body_bytes(&res);
+    assert_eq!(response_status(&header), 200);
+    assert_eq!(body, png_bytes(7));
+    assert_eq!(http_status(&addr, &invite_icon_path).await, 404);
+}
+
+#[tokio::test]
 async fn users_profile_requires_authentication() {
     use serde_json::json;
 
@@ -4739,18 +4824,14 @@ async fn users_avatar_upload_accepts_png_and_exposes_avatar_url() {
             .await;
     assert_eq!(response_status(&res), 200);
     let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
-    assert_eq!(
-        value["data"]["avatar_url"],
-        json!("/api/v1/users/me/avatar")
-    );
+    let user_id = value["data"]["id"].as_str().unwrap();
+    let avatar_url = value["data"]["avatar_url"].as_str().unwrap().to_string();
+    assert!(avatar_url.starts_with(&format!("/api/v1/users/{user_id}/avatar?v=")));
 
     let res = http_response_with_bearer(&addr, "/api/v1/users/me/profile", &token).await;
     assert_eq!(response_status(&res), 200);
     let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
-    assert_eq!(
-        value["data"]["avatar_url"],
-        json!("/api/v1/users/me/avatar")
-    );
+    assert_eq!(value["data"]["avatar_url"], json!(avatar_url));
 
     let res = http_response_with_bearer(&addr, "/api/v1/users/me/avatar", &token).await;
     assert_eq!(response_status(&res), 200);
@@ -4771,6 +4852,261 @@ async fn users_avatar_upload_accepts_png_and_exposes_avatar_url() {
 
     let res = http_response_with_bearer(&addr, "/api/v1/users/me/avatar", &token).await;
     assert_eq!(response_status(&res), 404);
+}
+
+#[tokio::test]
+async fn user_avatar_is_served_only_to_users_who_share_a_guild_or_dm() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    let db_path = dir.join("discool.db");
+    fs::write(&db_path, "").unwrap();
+    write_server_config_with_db_url(
+        &dir.join("config.toml"),
+        "127.0.0.1",
+        port,
+        None,
+        "sqlite://./discool.db",
+    );
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let owner_token = register_and_authenticate(&addr, "avatar-owner", [1u8; 32]).await;
+    let member_token = register_and_authenticate(&addr, "avatar-member", [2u8; 32]).await;
+    let stranger_token = register_and_authenticate(&addr, "avatar-stranger", [3u8; 32]).await;
+
+    let db_url = format!("sqlite:{}", db_path.display());
+    let pool = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    let owner_user_id = user_id_by_username(&pool, "avatar-owner").await;
+    let member_user_id = user_id_by_username(&pool, "avatar-member").await;
+
+    let guild_body = json!({ "name": "Avatar Guild" }).to_string();
+    let res = http_post_with_bearer(&addr, "/api/v1/guilds", &guild_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let guild: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let guild_id = guild["data"]["id"].as_str().unwrap();
+    add_guild_member(&pool, guild_id, &member_user_id).await;
+
+    let bare_url = format!("/api/v1/users/{member_user_id}/avatar");
+    let res = http_response_with_bearer(&addr, &bare_url, &owner_token).await;
+    assert_eq!(response_status(&res), 404, "nothing uploaded yet");
+
+    let res = upload_png(&addr, "/api/v1/users/me/avatar", "avatar", 1, &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let first_url = value["data"]["avatar_url"].as_str().unwrap().to_string();
+
+    let res = http_get_bytes_with_bearer(&addr, &first_url, &owner_token).await;
+    let (header, body) = response_header_and_body_bytes(&res);
+    assert_eq!(response_status(&header), 200);
+    assert_eq!(body, png_bytes(1));
+    assert_eq!(
+        response_header(&header, "content-type").as_deref(),
+        Some("image/png")
+    );
+    let cache_control = response_header(&header, "cache-control").unwrap();
+    assert!(cache_control.contains("private") && cache_control.contains("immutable"));
+
+    let res = http_response(&addr, &first_url).await;
+    assert_eq!(response_status(&res), 401);
+    let res = http_response_with_bearer(&addr, &first_url, &stranger_token).await;
+    assert_eq!(response_status(&res), 404);
+
+    // A new image gets a new URL. The old one must not be kept with the new image.
+    let res = upload_png(&addr, "/api/v1/users/me/avatar", "avatar", 2, &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let second_url = value["data"]["avatar_url"].as_str().unwrap().to_string();
+    assert_ne!(first_url, second_url);
+    for url in [&first_url, &bare_url] {
+        let res = http_get_bytes_with_bearer(&addr, url, &owner_token).await;
+        let (header, body) = response_header_and_body_bytes(&res);
+        assert_eq!(response_status(&header), 200);
+        assert_eq!(body, png_bytes(2));
+        let cache_control = response_header(&header, "cache-control").unwrap();
+        assert!(cache_control.contains("must-revalidate"), "{url}");
+    }
+
+    // An open DM is enough once the shared guild is gone.
+    let dm_body = json!({ "user_id": owner_user_id }).to_string();
+    let res = http_post_with_bearer(&addr, "/api/v1/dms", &dm_body, &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    sqlx::query("DELETE FROM guild_members WHERE user_id = ?1")
+        .bind(&member_user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = http_response_with_bearer(&addr, &second_url, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+    sqlx::query("DELETE FROM dm_channels")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = http_response_with_bearer(&addr, &second_url, &owner_token).await;
+    assert_eq!(response_status(&res), 404);
+    let res = http_response_with_bearer(&addr, &second_url, &member_token).await;
+    assert_eq!(response_status(&res), 200, "your own is always there");
+}
+
+#[tokio::test]
+async fn avatar_url_is_sent_wherever_users_see_each_other() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    let db_path = dir.join("discool.db");
+    fs::write(&db_path, "").unwrap();
+    write_server_config_with_db_url(
+        &dir.join("config.toml"),
+        "127.0.0.1",
+        port,
+        None,
+        "sqlite://./discool.db",
+    );
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let owner_token = register_and_authenticate(&addr, "faces-owner", [1u8; 32]).await;
+    let member_token = register_and_authenticate(&addr, "faces-member", [2u8; 32]).await;
+
+    let db_url = format!("sqlite:{}", db_path.display());
+    let pool = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    let owner_user_id = user_id_by_username(&pool, "faces-owner").await;
+    let member_user_id = user_id_by_username(&pool, "faces-member").await;
+
+    let mut avatar_urls = Vec::new();
+    for (marker, token) in [(1, &owner_token), (2, &member_token)] {
+        let res = upload_png(&addr, "/api/v1/users/me/avatar", "avatar", marker, token).await;
+        assert_eq!(response_status(&res), 200);
+        let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+        assert!(value["data"]["avatar_url"].is_string());
+        avatar_urls.push(value["data"]["avatar_url"].clone());
+    }
+    let (owner_avatar, member_avatar) = (&avatar_urls[0], &avatar_urls[1]);
+
+    let guild_body = json!({ "name": "Faces Guild" }).to_string();
+    let res = http_post_with_bearer(&addr, "/api/v1/guilds", &guild_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let guild: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let guild_id = guild["data"]["id"].as_str().unwrap();
+    let guild_slug = guild["data"]["slug"].as_str().unwrap();
+    let guild_path = format!("/api/v1/guilds/{guild_slug}");
+    add_guild_member(&pool, guild_id, &member_user_id).await;
+
+    // Members. The owner has no guild_members row and is added separately.
+    let res = http_get_with_bearer(&addr, &format!("{guild_path}/members"), &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let members = value["data"]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    for member in members {
+        let expected = if member["user_id"] == json!(owner_user_id) {
+            owner_avatar
+        } else {
+            member_avatar
+        };
+        assert_eq!(&member["avatar_url"], expected);
+    }
+
+    // Messages.
+    sqlx::query(
+        "INSERT INTO messages (id, guild_id, channel_id, author_user_id, content, is_system, created_at, updated_at)
+         SELECT 'faces-message', guild_id, id, ?1, 'hello', 0, ?2, ?2 FROM channels WHERE slug = 'general'",
+    )
+    .bind(&member_user_id)
+    .bind("2026-03-01T00:00:00Z")
+    .execute(&pool)
+    .await
+    .unwrap();
+    let messages_path = format!("{guild_path}/channels/general/messages");
+    let res = http_get_with_bearer(&addr, &messages_path, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"][0]["author_avatar_url"], member_avatar);
+
+    // Direct messages.
+    let dm_body = json!({ "user_id": member_user_id }).to_string();
+    let res = http_post_with_bearer(&addr, "/api/v1/dms", &dm_body, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"]["participant"]["avatar_url"], member_avatar);
+    let dm_slug = value["data"]["dm_slug"].as_str().unwrap().to_string();
+    let res = http_get_with_bearer(&addr, "/api/v1/dms", &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"][0]["participant"]["avatar_url"], owner_avatar);
+
+    let (mut stream, response) = websocket_connect(&addr, "/ws", Some(&owner_token)).await;
+    assert_eq!(response_status(&response), 101);
+    let _ = websocket_read_json_with_op(&mut stream, "hello", 1_500).await;
+    for frame in [
+        json!({ "op": "c_dm_subscribe", "d": { "dm_slug": dm_slug } }),
+        json!({ "op": "c_dm_message_create", "d": { "dm_slug": dm_slug, "content": "hi" } }),
+    ] {
+        websocket_send_text_frame(&mut stream, &frame.to_string()).await;
+    }
+    let event = websocket_read_json_with_op(&mut stream, "dm_message_create", 1_500)
+        .await
+        .expect("the author should see the direct message");
+    assert_eq!(&event["d"]["author_avatar_url"], owner_avatar);
+    let dm_messages_path = format!("/api/v1/dms/{dm_slug}/messages");
+    let res = http_get_with_bearer(&addr, &dm_messages_path, &member_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"][0]["author_avatar_url"], owner_avatar);
+
+    // Voice.
+    let voice_body = json!({ "name": "Faces Room", "channel_type": "voice" }).to_string();
+    let channels_path = format!("{guild_path}/channels");
+    let res = http_post_with_bearer(&addr, &channels_path, &voice_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    let voice_join = json!({
+        "op": "c_voice_join",
+        "d": { "guild_slug": guild_slug, "channel_slug": value["data"]["slug"] },
+    });
+    websocket_send_text_frame(&mut stream, &voice_join.to_string()).await;
+    let snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
+        .await
+        .expect("participants should receive snapshots of their own call");
+    assert_eq!(
+        &snapshot["d"]["participants"][0]["avatar_url"],
+        owner_avatar
+    );
+
+    // Moderation.
+    let mute_body = json!({
+        "target_user_id": member_user_id,
+        "reason": "faces",
+        "duration_seconds": 3600,
+    })
+    .to_string();
+    let mutes_path = format!("{guild_path}/moderation/mutes");
+    let res = http_post_with_bearer(&addr, &mutes_path, &mute_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let log_path = format!("{guild_path}/moderation/log");
+    let res = http_get_with_bearer(&addr, &log_path, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"][0]["actor_avatar_url"], owner_avatar);
+    assert_eq!(&value["data"][0]["target_avatar_url"], member_avatar);
+
+    // A report about a message only names the message, not its author.
+    let reports_path = format!("{guild_path}/moderation/reports");
+    let report_body = json!({ "reason": "faces" }).to_string();
+    let report_path = format!("{reports_path}/messages/faces-message");
+    let res = http_post_with_bearer(&addr, &report_path, &report_body, &owner_token).await;
+    assert_eq!(response_status(&res), 201);
+    let res = http_get_with_bearer(&addr, &reports_path, &owner_token).await;
+    assert_eq!(response_status(&res), 200);
+    let value: serde_json::Value = serde_json::from_str(response_body(&res)).unwrap();
+    assert_eq!(&value["data"][0]["reporter_avatar_url"], owner_avatar);
+    assert_eq!(&value["data"][0]["target_avatar_url"], member_avatar);
 }
 
 #[tokio::test]

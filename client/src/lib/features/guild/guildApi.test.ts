@@ -97,7 +97,7 @@ describe('guildApi invites', () => {
       code: 'code-4',
       guild_slug: 'makers',
       guild_name: 'Makers Hub',
-      guild_icon_url: '/api/v1/guilds/makers/icon',
+      guild_icon_url: '/api/v1/invites/code-4/icon',
       default_channel_slug: 'general',
       welcome_screen: {
         enabled: false,
@@ -108,7 +108,7 @@ describe('guildApi invites', () => {
       code: 'code-4',
       guildSlug: 'makers',
       guildName: 'Makers Hub',
-      guildIconUrl: '/api/v1/guilds/makers/icon',
+      guildIconUrl: '/api/v1/invites/code-4/icon',
       defaultChannelSlug: 'general',
       welcomeScreen: {
         enabled: false,
@@ -287,6 +287,7 @@ describe('guildApi member role assignment', () => {
       user_id: 'user-2',
       username: 'target',
       display_name: 'Target User',
+      avatar_url: '/api/v1/users/user-2/avatar?v=1',
       presence_status: 'offline',
       highest_role_color: '#22aa88',
       role_ids: ['role-helper'],
@@ -301,6 +302,7 @@ describe('guildApi member role assignment', () => {
       username: 'target',
       displayName: 'Target User',
       avatarColor: undefined,
+      avatarUrl: '/api/v1/users/user-2/avatar?v=1',
       presenceStatus: 'offline',
       highestRoleColor: '#22aa88',
       roleIds: ['role-helper'],

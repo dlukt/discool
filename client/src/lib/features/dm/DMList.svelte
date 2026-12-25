@@ -68,6 +68,7 @@ onMount(() => {
               <Avatar
                 name={conversation.participant.displayName}
                 color={conversation.participant.avatarColor}
+                src={conversation.participant.avatarUrl}
               />
               <span class="min-w-0 flex-1 leading-tight">
                 <span class="block truncate text-base font-medium">

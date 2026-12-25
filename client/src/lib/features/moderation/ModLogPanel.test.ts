@@ -19,10 +19,12 @@ function makeEntry(index: number) {
     actorUsername: 'mod-user',
     actorDisplayName: 'Moderator',
     actorAvatarColor: '#3366ff',
+    actorAvatarUrl: 'https://cdn.test/moderator.png',
     targetUserId: `target-${index}`,
     targetUsername: `target-${index}`,
     targetDisplayName: `Target ${index}`,
     targetAvatarColor: '#99aab5',
+    targetAvatarUrl: null,
   }
 }
 
@@ -63,6 +65,9 @@ describe('ModLogPanel', () => {
     await waitFor(() => {
       expect(getByText('Target: Target 1')).toBeInTheDocument()
     })
+    expect(
+      getByTestId('mod-log-entry-log-1').querySelector('img'),
+    ).toHaveAttribute('src', 'https://cdn.test/moderator.png')
 
     await fireEvent.change(getByTestId('mod-log-filter-select'), {
       target: { value: 'kick' },

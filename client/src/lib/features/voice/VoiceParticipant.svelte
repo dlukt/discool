@@ -83,6 +83,7 @@ function handleKickFromVoice(): void {
     <Avatar
       name={participantName}
       color={participant.avatarColor}
+      src={participant.avatarUrl}
       class={`transition-shadow motion-reduce:transition-none ${
         participant.isSpeaking
           ? 'shadow-[0_0_0_2px_var(--raised),0_0_0_4px_var(--positive)] motion-reduce:shadow-none motion-reduce:outline-2 motion-reduce:outline-positive'

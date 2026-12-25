@@ -3,6 +3,7 @@ export type DmParticipant = {
   username: string
   displayName: string
   avatarColor: string | null
+  avatarUrl: string | null
 }
 
 export type DmConversation = {
@@ -20,6 +21,7 @@ export type DmParticipantWire = {
   username?: string
   display_name?: string
   avatar_color?: string | null
+  avatar_url?: string | null
 }
 
 export type DmConversationWire = {
@@ -58,6 +60,10 @@ export function toDmConversation(
       avatarColor:
         typeof participant.avatar_color === 'string'
           ? participant.avatar_color
+          : null,
+      avatarUrl:
+        typeof participant.avatar_url === 'string'
+          ? participant.avatar_url
           : null,
     },
     createdAt: wire.created_at?.trim() || '',

@@ -72,6 +72,8 @@ pub struct GuildMemberResponse {
     pub username: String,
     pub display_name: String,
     pub avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
     pub presence_status: presence_service::PresenceStatus,
     pub highest_role_color: String,
     pub role_ids: Vec<String>,
@@ -332,6 +334,7 @@ pub async fn list_guild_members(
                 username: owner_profile.username,
                 display_name: owner_profile.display_name,
                 avatar_color: owner_profile.avatar_color,
+                avatar_updated_at: owner_profile.avatar_updated_at,
                 joined_at: guild.created_at.clone(),
             },
         );
@@ -729,6 +732,7 @@ fn build_guild_member_response(
     can_assign_roles: bool,
 ) -> GuildMemberResponse {
     sort_role_ids_by_authority(&mut role_ids, role_by_id);
+    let avatar_url = member.avatar_url();
     let user_id = member.user_id;
     let is_owner = user_id == guild.owner_id;
     GuildMemberResponse {
@@ -739,6 +743,7 @@ fn build_guild_member_response(
             &member.username,
         ),
         avatar_color: member.avatar_color,
+        avatar_url,
         presence_status: presence_service::current_presence_status(&user_id),
         highest_role_color: resolve_highest_role_color(
             default_role_color,

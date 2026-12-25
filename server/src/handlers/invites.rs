@@ -8,6 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
+use super::{REVALIDATE_IMAGE, image_response};
 use crate::{
     AppError, AppState,
     middleware::auth::AuthenticatedUser,
@@ -68,6 +69,17 @@ pub async fn resolve_invite(
 ) -> Result<Response, AppError> {
     let invite = guild_invite_service::resolve_invite_metadata(&state.pool, &invite_code).await?;
     Ok((StatusCode::OK, Json(json!({ "data": invite }))).into_response())
+}
+
+/// Needs no session, because whoever follows an invite may not have one yet.
+pub async fn get_invite_icon(
+    State(state): State<AppState>,
+    Path(invite_code): Path<String>,
+) -> Result<Response, AppError> {
+    let (bytes, mime) =
+        guild_invite_service::load_invite_icon(&state.pool, &state.config.avatar, &invite_code)
+            .await?;
+    image_response(bytes, &mime, REVALIDATE_IMAGE)
 }
 
 pub async fn join_invite(

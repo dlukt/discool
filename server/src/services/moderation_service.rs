@@ -12,7 +12,7 @@ use crate::{
     models::{
         channel,
         guild::{self, Guild},
-        guild_ban, guild_member, message, message_attachment, moderation,
+        guild_ban, guild_member, message, message_attachment, moderation, user,
     },
     permissions,
     services::{dm_service, file_storage_service::FileStorageProvider},
@@ -253,11 +253,15 @@ pub struct ModerationLogEntryResponse {
     pub actor_display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actor_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor_avatar_url: Option<String>,
     pub target_user_id: String,
     pub target_username: String,
     pub target_display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -290,6 +294,8 @@ pub struct ReportQueueItemResponse {
     pub reporter_display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reporter_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reporter_avatar_url: Option<String>,
     pub target_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_message_id: Option<String>,
@@ -301,6 +307,8 @@ pub struct ReportQueueItemResponse {
     pub target_display_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_avatar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_avatar_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_message_preview: Option<String>,
     pub reason: String,
@@ -1325,6 +1333,10 @@ pub async fn list_moderation_log(
             action_type: entry.action_type,
             reason: entry.reason,
             created_at: entry.created_at,
+            actor_avatar_url: user::avatar_url(
+                &entry.actor_user_id,
+                entry.actor_avatar_updated_at.as_deref(),
+            ),
             actor_user_id: entry.actor_user_id,
             actor_username: entry.actor_username.clone(),
             actor_display_name: profile_display_name(
@@ -1332,6 +1344,10 @@ pub async fn list_moderation_log(
                 &entry.actor_username,
             ),
             actor_avatar_color: entry.actor_avatar_color,
+            target_avatar_url: user::avatar_url(
+                &entry.target_user_id,
+                entry.target_avatar_updated_at.as_deref(),
+            ),
             target_user_id: entry.target_user_id,
             target_username: entry.target_username.clone(),
             target_display_name: profile_display_name(
@@ -1577,6 +1593,10 @@ fn to_report_queue_item_response(
     ReportQueueItemResponse {
         id: entry.id,
         guild_slug: guild_slug.to_string(),
+        reporter_avatar_url: user::avatar_url(
+            &entry.reporter_user_id,
+            entry.reporter_avatar_updated_at.as_deref(),
+        ),
         reporter_user_id: entry.reporter_user_id,
         reporter_username: entry.reporter_username.clone(),
         reporter_display_name: profile_display_name(
@@ -1586,6 +1606,10 @@ fn to_report_queue_item_response(
         reporter_avatar_color: entry.reporter_avatar_color,
         target_type: entry.target_type,
         target_message_id: entry.target_message_id,
+        target_avatar_url: entry
+            .target_profile_user_id
+            .as_deref()
+            .and_then(|id| user::avatar_url(id, entry.target_avatar_updated_at.as_deref())),
         target_user_id: entry.target_user_id,
         target_username: entry.target_username.clone(),
         target_display_name: entry

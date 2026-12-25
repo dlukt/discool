@@ -39,10 +39,7 @@ impl From<User> for UserResponse {
             .filter(|value| !value.is_empty())
             .unwrap_or(&user.username)
             .to_string();
-        let avatar_url = user
-            .avatar_storage_key
-            .as_ref()
-            .map(|_| "/api/v1/users/me/avatar".to_string());
+        let avatar_url = avatar_url(&user.id, user.avatar_updated_at.as_deref());
 
         Self {
             id: user.id,
@@ -54,6 +51,21 @@ impl From<User> for UserResponse {
             created_at: user.created_at,
         }
     }
+}
+
+/// Where other users load this user's avatar. `avatar_updated_at` is only set
+/// while there is an uploaded image, and the URL changes with every upload.
+pub fn avatar_url(user_id: &str, avatar_updated_at: Option<&str>) -> Option<String> {
+    let version = avatar_version(avatar_updated_at?);
+    Some(format!("/api/v1/users/{user_id}/avatar?v={version}"))
+}
+
+/// The digits of the upload time, which need no escaping in a URL.
+pub fn avatar_version(avatar_updated_at: &str) -> String {
+    avatar_updated_at
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect()
 }
 
 pub async fn find_user_by_id(pool: &DbPool, user_id: &str) -> Result<Option<User>, AppError> {

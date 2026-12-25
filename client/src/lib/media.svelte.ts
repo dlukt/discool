@@ -93,7 +93,7 @@ export function mediaVersion(url: string): number {
   return versions[url] ?? 0
 }
 
-/** Icon and avatar URLs stay the same across uploads, so refetch explicitly. */
+/** Guild icon URLs stay the same across uploads, so refetch explicitly. */
 export function invalidateMedia(url: string | null | undefined): void {
   if (!url) return
   retire(url)

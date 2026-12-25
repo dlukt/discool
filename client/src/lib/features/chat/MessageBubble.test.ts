@@ -12,6 +12,7 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
     authorUsername: 'alice',
     authorDisplayName: 'Alice',
     authorAvatarColor: '#3366ff',
+    authorAvatarUrl: null,
     authorRoleColor: '#3366ff',
     content: 'hello',
     isSystem: false,
@@ -26,6 +27,25 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
 }
 
 describe('MessageBubble', () => {
+  it('shows the uploaded avatar of the author, or else the initial', async () => {
+    const { getByTestId, rerender } = render(MessageBubble, {
+      message: makeMessage({ authorAvatarUrl: 'https://cdn.test/alice.png' }),
+      currentUserId: 'user-2',
+    })
+
+    const avatar = getByTestId('message-avatar-message-1')
+    const image = avatar.querySelector('img')
+    expect(image).toHaveAttribute('src', 'https://cdn.test/alice.png')
+
+    // E.g. an author who no longer shares a guild with the reader.
+    if (image) await fireEvent.error(image)
+    expect(avatar.querySelector('img')).toBeNull()
+    expect(avatar).toHaveTextContent('A')
+
+    await rerender({ message: makeMessage() })
+    expect(avatar).toHaveTextContent('A')
+  })
+
   it('renders edited label when updated_at differs from created_at', () => {
     const { getByTestId } = render(MessageBubble, {
       message: makeMessage({ updatedAt: '2026-02-28T00:00:05Z' }),

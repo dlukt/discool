@@ -3,7 +3,7 @@ use axum::{
     body::Body,
     http::{
         Request, StatusCode,
-        header::{HeaderName, HeaderValue},
+        header::{self, HeaderName, HeaderValue},
     },
     middleware::{self, Next},
     response::Response,
@@ -11,7 +11,7 @@ use axum::{
 };
 use axum_prometheus::PrometheusMetricLayer;
 
-use crate::AppState;
+use crate::{AppError, AppState};
 
 mod admin;
 mod auth;
@@ -32,6 +32,32 @@ mod ws;
 // Keep `style-src` strict (no 'unsafe-inline') to reduce XSS blast radius.
 const DEFAULT_CSP: &str = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self';";
 
+/// For images whose URL stays the same when they are replaced.
+const REVALIDATE_IMAGE: &str = "private, max-age=0, must-revalidate";
+/// For images whose URL changes when they are replaced.
+const VERSIONED_IMAGE: &str = "private, max-age=31536000, immutable";
+
+fn image_response(
+    bytes: Vec<u8>,
+    mime: &str,
+    cache_control: &'static str,
+) -> Result<Response, AppError> {
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        mime.parse()
+            .map_err(|_| AppError::Internal("Invalid image MIME type".to_string()))?,
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    // Do not reuse what one session was allowed to see for another.
+    headers.insert(header::VARY, HeaderValue::from_static("Authorization"));
+    Ok(response)
+}
+
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/ping", get(ping))
@@ -49,6 +75,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/recovery-email/recover", get(auth::recover_identity))
         .route("/auth/logout", delete(auth::logout))
         .route("/invites/{invite_code}", get(invites::resolve_invite))
+        .route("/invites/{invite_code}/icon", get(invites::get_invite_icon))
         .route("/invites/{invite_code}/join", post(invites::join_invite))
         .route(
             "/guilds",
@@ -214,6 +241,7 @@ pub fn router(state: AppState) -> Router {
             "/users/me/avatar",
             get(users::get_avatar).post(users::upload_avatar),
         )
+        .route("/users/{user_id}/avatar", get(users::get_user_avatar))
         .route(
             "/users/me/blocks",
             get(users::list_user_blocks).post(users::create_user_block),

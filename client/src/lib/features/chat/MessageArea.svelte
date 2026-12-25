@@ -553,6 +553,7 @@ function buildCurrentAuthor(): ChatAuthorInput | null {
     username: currentSessionUser.username,
     displayName: currentSessionUser.displayName,
     avatarColor: currentSessionUser.avatarColor,
+    avatarUrl: currentSessionUser.avatarUrl,
     roleColor: currentRoleColor,
   }
 }

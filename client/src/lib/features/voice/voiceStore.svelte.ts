@@ -514,6 +514,10 @@ function parseVoiceParticipant(item: unknown): VoiceParticipantSnapshot | null {
     typeof item.avatar_color === 'string' && item.avatar_color.trim()
       ? item.avatar_color.trim()
       : null
+  const avatarUrl =
+    typeof item.avatar_url === 'string' && item.avatar_url.trim()
+      ? item.avatar_url.trim()
+      : null
   const audioStreamId =
     typeof item.audio_stream_id === 'string' && item.audio_stream_id.trim()
       ? item.audio_stream_id.trim()
@@ -523,6 +527,7 @@ function parseVoiceParticipant(item: unknown): VoiceParticipantSnapshot | null {
     username,
     displayName,
     avatarColor,
+    avatarUrl,
     audioStreamId,
     isMuted: item.is_muted === true,
     isDeafened: item.is_deafened === true,

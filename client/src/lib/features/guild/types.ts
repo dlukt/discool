@@ -61,6 +61,7 @@ export type GuildMember = {
   username: string
   displayName: string
   avatarColor?: string
+  avatarUrl?: string
   presenceStatus: PresenceStatus
   highestRoleColor: string
   roleIds: string[]
@@ -209,6 +210,7 @@ export type GuildMemberWire = {
   username: string
   display_name: string
   avatar_color?: string
+  avatar_url?: string
   presence_status?: PresenceStatus
   highest_role_color: string
   role_ids: string[]
@@ -394,6 +396,7 @@ export function toGuildMember(wire: GuildMemberWire): GuildMember {
     username: wire.username,
     displayName: wire.display_name,
     avatarColor: wire.avatar_color,
+    avatarUrl: wire.avatar_url,
     presenceStatus: wire.presence_status ?? 'offline',
     highestRoleColor: wire.highest_role_color,
     roleIds: [...wire.role_ids],

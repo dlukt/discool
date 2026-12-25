@@ -1080,6 +1080,7 @@ $effect(() => {
                   <Avatar
                     name={member.displayName}
                     color={member.avatarColor ?? member.highestRoleColor}
+                    src={member.avatarUrl}
                   />
                   <span
                     class={`absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full border-[3px] border-background ${statusDotClass(member.presenceStatus)}`}
@@ -1126,6 +1127,7 @@ $effect(() => {
         <Avatar
           name={member.displayName}
           color={member.avatarColor ?? member.highestRoleColor}
+          src={member.avatarUrl}
           size="lg"
           class="border-[6px] border-popover bg-clip-padding"
         />
