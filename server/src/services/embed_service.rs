@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     future::Future,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     pin::Pin,
     sync::OnceLock,
     time::Duration,
@@ -9,20 +9,28 @@ use std::{
 
 use chrono::Utc;
 use regex::Regex;
-use reqwest::{Client, header::CONTENT_TYPE, redirect::Policy};
+use reqwest::{
+    Client, Response,
+    header::{CONTENT_TYPE, LOCATION},
+    redirect::Policy,
+};
 use scraper::{Html, Selector};
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::{
     AppError,
     db::DbPool,
     models::message_embed::{self, EmbedUrlCache},
+    services::file_storage_service::sniff_raster_image_mime,
 };
 
 const MAX_EMBEDS_PER_MESSAGE: usize = 5;
 const FETCH_TIMEOUT_SECS: u64 = 4;
 const MAX_FETCH_BYTES: usize = 256 * 1024;
+const MAX_THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_THUMBNAIL_REDIRECTS: usize = 3;
+const THUMBNAIL_RETRY_SECS: i64 = 300;
 const MAX_TITLE_CHARS: usize = 280;
 const MAX_DESCRIPTION_CHARS: usize = 560;
 const MAX_DOMAIN_CHARS: usize = 128;
@@ -137,69 +145,153 @@ where
 }
 
 async fn fetch_embed_metadata(url: &str) -> Result<Option<FetchedEmbed>, AppError> {
-    let parsed = match Url::parse(url) {
-        Ok(parsed) => parsed,
-        Err(_) => return Ok(None),
+    let Ok(parsed) = Url::parse(url) else {
+        return Ok(None);
     };
-    let Some(resolved_addrs) = resolve_public_fetch_addrs(&parsed).await else {
-        tracing::warn!(url = %url, "Blocked embed fetch target due to SSRF safeguards");
+    let Some(response) = fetch_public_response(&parsed).await? else {
+        return Ok(None);
+    };
+    if !response.status().is_success()
+        || !response_mime(&response).eq_ignore_ascii_case("text/html")
+    {
+        return Ok(None);
+    }
+    let Some(bytes) = read_limited_body(response, MAX_FETCH_BYTES).await else {
+        return Ok(None);
+    };
+    Ok(extract_embed_metadata_from_html(
+        &parsed,
+        &String::from_utf8_lossy(&bytes),
+    ))
+}
+
+pub async fn load_thumbnail(
+    pool: &DbPool,
+    source_url: &str,
+) -> Result<(Vec<u8>, String), AppError> {
+    let now = Utc::now().timestamp();
+    if let Some((mime, bytes)) = message_embed::find_cached_thumbnail(pool, source_url, now).await?
+    {
+        return bytes.zip(mime).ok_or(AppError::NotFound);
+    }
+
+    let image = tokio::time::timeout(
+        Duration::from_secs(FETCH_TIMEOUT_SECS),
+        fetch_thumbnail(source_url),
+    )
+    .await
+    .unwrap_or(Ok(None))?;
+    message_embed::cache_thumbnail(
+        pool,
+        source_url,
+        image
+            .as_ref()
+            .map(|(bytes, mime)| (*mime, bytes.as_slice())),
+        Utc::now().timestamp() + THUMBNAIL_RETRY_SECS,
+    )
+    .await?;
+    image
+        .map(|(bytes, mime)| (bytes, mime.to_string()))
+        .ok_or(AppError::NotFound)
+}
+
+async fn fetch_thumbnail(url: &str) -> Result<Option<(Vec<u8>, &'static str)>, AppError> {
+    let Ok(mut parsed) = Url::parse(url) else {
+        return Ok(None);
+    };
+    for _ in 0..=MAX_THUMBNAIL_REDIRECTS {
+        let Some(response) = fetch_public_response(&parsed).await? else {
+            return Ok(None);
+        };
+        if response.status().is_success() {
+            return Ok(read_thumbnail(response).await);
+        }
+        if !response.status().is_redirection() {
+            return Ok(None);
+        }
+        let Some(next) = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|value| parsed.join(value.to_str().ok()?).ok())
+        else {
+            return Ok(None);
+        };
+        parsed = next;
+    }
+    Ok(None)
+}
+
+async fn read_thumbnail(response: Response) -> Option<(Vec<u8>, &'static str)> {
+    let content_type = response_mime(&response).to_ascii_lowercase();
+    if !matches!(
+        content_type.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    ) {
+        return None;
+    }
+    let bytes = read_limited_body(response, MAX_THUMBNAIL_BYTES).await?;
+    let mime = sniff_raster_image_mime(&bytes)?;
+    (content_type == mime).then_some((bytes, mime))
+}
+
+async fn fetch_public_response(parsed: &Url) -> Result<Option<Response>, AppError> {
+    let Some(resolved_addrs) = resolve_public_fetch_addrs(parsed).await else {
+        tracing::debug!(url = %parsed, "Blocked embed fetch target due to SSRF safeguards");
         return Ok(None);
     };
 
-    let host = parsed.host_str().unwrap_or_default();
-    let client = build_http_client(host, &resolved_addrs)?;
-    let response = match client
+    let client = build_http_client(parsed.domain(), &resolved_addrs)?;
+    match client
         .get(parsed.clone())
         .header("User-Agent", EMBED_FETCH_USER_AGENT)
         .send()
         .await
     {
-        Ok(response) => response,
+        Ok(response) => Ok(Some(response)),
         Err(err) => {
-            tracing::debug!(error = ?err, url = %url, "Embed metadata fetch failed");
-            return Ok(None);
+            tracing::debug!(error = ?err, url = %parsed, "Embed fetch failed");
+            Ok(None)
         }
-    };
-    if !response.status().is_success() {
-        return Ok(None);
     }
+}
 
-    if let Some(content_length) = response.content_length()
-        && content_length > MAX_FETCH_BYTES as u64
-    {
-        return Ok(None);
-    }
-
-    let content_type = response
+fn response_mime(response: &Response) -> &str {
+    response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if !content_type.to_ascii_lowercase().starts_with("text/html") {
-        return Ok(None);
-    }
-
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            tracing::debug!(error = ?err, url = %url, "Failed to read embed response bytes");
-            return Ok(None);
-        }
-    };
-    if bytes.len() > MAX_FETCH_BYTES {
-        return Ok(None);
-    }
-
-    let html = String::from_utf8_lossy(&bytes).to_string();
-    Ok(extract_embed_metadata_from_html(&parsed, &html))
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default()
+        .trim()
 }
 
-fn build_http_client(host: &str, resolved_addrs: &[SocketAddr]) -> Result<Client, AppError> {
+async fn read_limited_body(mut response: Response, max_bytes: usize) -> Option<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > max_bytes - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
+fn build_http_client(
+    domain: Option<&str>,
+    resolved_addrs: &[SocketAddr],
+) -> Result<Client, AppError> {
     let mut builder = Client::builder()
+        .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(FETCH_TIMEOUT_SECS));
-    if host.parse::<IpAddr>().is_err() {
-        builder = builder.resolve_to_addrs(host, resolved_addrs);
+    if let Some(domain) = domain {
+        builder = builder.resolve_to_addrs(domain, resolved_addrs);
     }
     builder
         .build()
@@ -207,27 +299,26 @@ fn build_http_client(host: &str, resolved_addrs: &[SocketAddr]) -> Result<Client
 }
 
 async fn resolve_public_fetch_addrs(parsed: &Url) -> Option<Vec<SocketAddr>> {
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return None;
     }
-    let host = parsed.host_str()?;
-    let port = parsed.port_or_known_default().unwrap_or(80);
-
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return is_public_ip(ip).then_some(vec![SocketAddr::new(ip, port)]);
-    }
-
-    let Ok(addrs) = tokio::net::lookup_host((host, port)).await else {
-        return None;
+    let port = parsed.port_or_known_default()?;
+    let mut resolved = match parsed.host()? {
+        Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
+        Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
+        Host::Domain(domain) => tokio::time::timeout(
+            Duration::from_secs(FETCH_TIMEOUT_SECS),
+            tokio::net::lookup_host((domain, port)),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .collect(),
     };
-    let mut resolved = Vec::new();
-    for addr in addrs {
-        if !is_public_ip(addr.ip()) {
-            return None;
-        }
-        resolved.push(addr);
-    }
-    if resolved.is_empty() {
+    if resolved.is_empty() || resolved.iter().any(|addr| !is_public_ip(addr.ip())) {
         return None;
     }
     resolved.sort_unstable();
@@ -254,12 +345,12 @@ fn is_public_ip(ip: IpAddr) -> bool {
             if let Some(mapped_v4) = v6.to_ipv4_mapped() {
                 return is_public_ip(IpAddr::V4(mapped_v4));
             }
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_ipv6_unique_local(v6)
-                || is_ipv6_link_local(v6)
-                || is_ipv6_documentation(v6))
+            let [first, second, ..] = v6.segments();
+            // Global unicast, excluding special-purpose, transition and documentation ranges.
+            first & 0xe000 == 0x2000
+                && !(first == 0x2001 && (second < 0x0200 || second == 0x0db8))
+                && first != 0x2002
+                && !(first == 0x3fff && second < 0x1000)
         }
     }
 }
@@ -282,18 +373,6 @@ fn is_ipv4_reserved(ip: Ipv4Addr) -> bool {
     ip.octets()[0] >= 240
 }
 
-fn is_ipv6_unique_local(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xfe00) == 0xfc00
-}
-
-fn is_ipv6_link_local(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0] & 0xffc0) == 0xfe80
-}
-
-fn is_ipv6_documentation(ip: Ipv6Addr) -> bool {
-    (ip.segments()[0], ip.segments()[1]) == (0x2001, 0x0db8)
-}
-
 fn extract_embed_metadata_from_html(parsed_url: &Url, html: &str) -> Option<FetchedEmbed> {
     let document = Html::parse_document(html);
 
@@ -307,7 +386,13 @@ fn extract_embed_metadata_from_html(parsed_url: &Url, html: &str) -> Option<Fetc
         .and_then(|value| sanitize_text_field(&value, MAX_DESCRIPTION_CHARS));
     let thumbnail_url = pick_meta_content(&document, "meta[property=\"og:image\"]")
         .or_else(|| pick_meta_content(&document, "meta[name=\"twitter:image\"]"))
-        .and_then(|value| sanitize_url_field(&value));
+        .filter(|value| !value.trim().is_empty())
+        .and_then(|value| parsed_url.join(value.trim()).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|mut url| {
+            url.set_fragment(None);
+            url.to_string()
+        });
 
     let domain = sanitize_domain(parsed_url.host_str().unwrap_or_default())?;
     if title.is_none() && description.is_none() && thumbnail_url.is_none() {
@@ -368,10 +453,6 @@ fn sanitize_text_field(value: &str, max_chars: usize) -> Option<String> {
     } else {
         Some(result)
     }
-}
-
-fn sanitize_url_field(value: &str) -> Option<String> {
-    normalize_url(value)
 }
 
 fn sanitize_domain(value: &str) -> Option<String> {
@@ -646,8 +727,14 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_public_fetch_addrs_rejects_private_ip_literal_targets() {
-        let parsed = Url::parse("http://127.0.0.1/path").expect("valid url");
-        assert!(resolve_public_fetch_addrs(&parsed).await.is_none());
+        for url in [
+            "http://127.0.0.1/path",
+            "http://[::1]/path",
+            "http://[::ffff:10.0.0.1]/path",
+        ] {
+            let parsed = Url::parse(url).expect("valid url");
+            assert!(resolve_public_fetch_addrs(&parsed).await.is_none());
+        }
     }
 
     #[tokio::test]
@@ -660,6 +747,83 @@ mod tests {
             addrs,
             vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 443)]
         );
+    }
+
+    #[test]
+    fn resolves_relative_open_graph_image_urls() {
+        let url = Url::parse("https://example.com/articles/post").unwrap();
+        let html = "<meta property=\"og:image\" content=\"../thumb.png?version=1#fragment\">";
+        let embed = extract_embed_metadata_from_html(&url, html).unwrap();
+        assert_eq!(
+            embed.thumbnail_url.as_deref(),
+            Some("https://example.com/thumb.png?version=1")
+        );
+    }
+
+    #[tokio::test]
+    async fn thumbnail_requires_allowed_mime_and_matching_image_signature() {
+        let response = |mime: &str, body: &'static [u8]| {
+            axum::http::Response::builder()
+                .header(CONTENT_TYPE, mime)
+                .body(body)
+                .unwrap()
+                .into()
+        };
+        let png = b"\x89PNG\r\n\x1a\nimage";
+        assert_eq!(
+            read_thumbnail(response("image/png; name=thumb.png", png)).await,
+            Some((png.to_vec(), "image/png"))
+        );
+        assert!(
+            read_thumbnail(response("image/png", b"<html></html>"))
+                .await
+                .is_none()
+        );
+        assert!(read_thumbnail(response("image/jpeg", png)).await.is_none());
+        assert!(
+            read_thumbnail(response("image/svg+xml", b"<svg></svg>"))
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn thumbnail_stream_limit_applies_without_content_length() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+            let chunk = vec![b'x'; MAX_THUMBNAIL_BYTES];
+            socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await
+                .unwrap();
+            socket.write_all(&chunk).await.unwrap();
+            socket.write_all(b"\r\n1\r\nx\r\n0\r\n\r\n").await.unwrap();
+        });
+        let response = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/thumb.png"))
+            .send()
+            .await
+            .unwrap();
+        assert!(response.content_length().is_none());
+        assert!(
+            read_limited_body(response, MAX_THUMBNAIL_BYTES)
+                .await
+                .is_none()
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

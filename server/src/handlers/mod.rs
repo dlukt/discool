@@ -144,6 +144,10 @@ pub fn router(state: AppState) -> Router {
             get(messages::get_message_attachment),
         )
         .route(
+            "/guilds/{guild_slug}/channels/{channel_slug}/embed-thumbnails/{embed_id}",
+            get(messages::get_embed_thumbnail),
+        )
+        .route(
             "/guilds/{guild_slug}/moderation/mutes",
             post(moderation::create_mute),
         )

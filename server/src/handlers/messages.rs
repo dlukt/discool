@@ -9,6 +9,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
+use super::{REVALIDATE_IMAGE, image_response};
 use crate::{
     AppError, AppState,
     middleware::auth::AuthenticatedUser,
@@ -159,6 +160,22 @@ pub async fn get_message_attachment(
         })?,
     );
     Ok(response)
+}
+
+pub async fn get_embed_thumbnail(
+    State(state): State<AppState>,
+    user: AuthenticatedUser,
+    Path((guild_slug, channel_slug, embed_id)): Path<(String, String, String)>,
+) -> Result<Response, AppError> {
+    let (bytes, mime) = message_service::load_embed_thumbnail(
+        &state.pool,
+        &user.user_id,
+        &guild_slug,
+        &channel_slug,
+        &embed_id,
+    )
+    .await?;
+    image_response(bytes, &mime, REVALIDATE_IMAGE)
 }
 
 fn parse_limit(raw: Option<&str>) -> Result<i64, AppError> {

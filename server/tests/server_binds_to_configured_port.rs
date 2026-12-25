@@ -9039,6 +9039,47 @@ async fn rest_message_history_supports_cursor_pagination_and_permissions() {
         json!("https://example.com/article")
     );
     assert_eq!(first_data[0]["embeds"][0]["domain"], json!("example.com"));
+    let thumbnail_path =
+        format!("/api/v1/guilds/{guild_slug}/channels/general/embed-thumbnails/embed-1");
+    assert_eq!(
+        first_data[0]["embeds"][0]["thumbnail_url"],
+        json!(thumbnail_path)
+    );
+    let png = b"\x89PNG\r\n\x1a\npreview";
+    sqlx::query(
+        "INSERT INTO embed_thumbnail_cache (source_url, mime_type, image_bytes, retry_after)
+         VALUES (?1, 'image/png', ?2, 0)",
+    )
+    .bind("https://example.com/thumb.png")
+    .bind(png.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let thumbnail_res = http_get_bytes_with_bearer(&addr, &thumbnail_path, &member_token).await;
+    let (headers, body) = response_header_and_body_bytes(&thumbnail_res);
+    assert_eq!(response_status(&headers), 200);
+    assert_eq!(
+        response_header(&headers, "content-type").as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        response_header(&headers, "x-content-type-options").as_deref(),
+        Some("nosniff")
+    );
+    assert_eq!(
+        response_header(&headers, "vary").as_deref(),
+        Some("Authorization")
+    );
+    assert!(
+        response_header(&headers, "content-security-policy")
+            .unwrap()
+            .contains("img-src 'self' data: blob:;")
+    );
+    assert_eq!(body, png);
+    assert_eq!(try_http_status(&addr, &thumbnail_path).await.unwrap(), 401);
+    let outsider_thumbnail = http_get_with_bearer(&addr, &thumbnail_path, &outsider_token).await;
+    assert_eq!(response_status(&outsider_thumbnail), 403);
     assert_eq!(first_data[1]["reactions"][0]["emoji"], json!("🎉"));
     assert_eq!(first_data[1]["reactions"][0]["count"], json!(1));
     assert_eq!(first_data[1]["reactions"][0]["reacted"], json!(false));
@@ -9072,6 +9113,13 @@ async fn rest_message_history_supports_cursor_pagination_and_permissions() {
     let forbidden_payload: serde_json::Value =
         serde_json::from_str(response_body(&forbidden_res)).unwrap();
     assert_eq!(forbidden_payload["error"]["code"], json!("FORBIDDEN"));
+
+    sqlx::query("UPDATE messages SET deleted_at = '2026-02-28T00:00:08Z' WHERE id = 'msg-003'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let deleted_thumbnail = http_get_with_bearer(&addr, &thumbnail_path, &member_token).await;
+    assert_eq!(response_status(&deleted_thumbnail), 404);
 
     let invalid_cursor_path =
         format!("/api/v1/guilds/{guild_slug}/channels/general/messages?before=bad-cursor");

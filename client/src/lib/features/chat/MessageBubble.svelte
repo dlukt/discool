@@ -16,6 +16,8 @@ import type {
 } from './types'
 
 const EMOJI_PICKER_OPTIONS = ['😀', '😂', '😍', '👍', '🎉', '🔥', '👏', '😢']
+const EMBED_THUMBNAIL_PATH =
+  /^\/api\/v1\/guilds\/[a-z0-9-]+\/channels\/[a-z0-9-]+\/embed-thumbnails\/[a-z0-9-]+$/
 
 type Anchor = { x: number; y: number }
 
@@ -103,8 +105,7 @@ function safeEmbedLink(embed: ChatMessageEmbed): string | null {
 
 function safeEmbedThumbnail(embed: ChatMessageEmbed): string | null {
   const thumbnail = embed.thumbnailUrl ?? ''
-  if (!isSafeExternalUrl(thumbnail)) return null
-  return thumbnail
+  return EMBED_THUMBNAIL_PATH.test(thumbnail) ? thumbnail : null
 }
 
 function closeImagePreview(): void {
