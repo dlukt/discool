@@ -152,6 +152,37 @@ describe('voiceState', () => {
     setDeafened.mockRestore()
   })
 
+  it.each([
+    ['switching', () => voiceState.activateVoiceChannel('lobby', 'voice-b')],
+    ['hanging up', () => voiceState.disconnect()],
+  ])(
+    'sends nothing for the old channel after leaving it by %s while talking',
+    (_name, leave) => {
+      // Closing the microphone reports the end of speech.
+      const close = vi
+        .spyOn(VoiceWebRtcClient.prototype, 'close')
+        .mockImplementation(function (this: VoiceWebRtcClient) {
+          const client = this as unknown as {
+            speakingStateListener: (isSpeaking: boolean) => void
+          }
+          client.speakingStateListener(false)
+        })
+      voiceState.activateVoiceChannel('lobby', 'voice-a')
+      voiceState.status = 'connected'
+      voiceState.isSpeaking = true
+      wsSend.mockClear()
+
+      leave()
+      close.mockRestore()
+
+      const sentForOldChannel = wsSend.mock.calls
+        .filter(([, payload]) => payload?.channel_slug === 'voice-a')
+        .map(([op]) => op)
+      expect(sentForOldChannel.at(-1)).toBe('c_voice_leave')
+      expect(voiceState.isSpeaking).toBe(false)
+    },
+  )
+
   it('is idempotent for repeated activation of the current active voice channel', () => {
     voiceState.activateVoiceChannel('lobby', 'voice-room')
     voiceState.activateVoiceChannel('lobby', 'voice-room')

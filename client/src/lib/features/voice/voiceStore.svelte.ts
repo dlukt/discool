@@ -312,11 +312,12 @@ function leaveCall(): void {
   const context = activeContext()
   clearRetryTimer()
   clearJoinTimeoutTimer()
+  // Before leaving: this can still send an update for the channel.
+  voiceClient.close()
   if (context) {
     sendLeaveSignal(context)
     removeChannelSnapshot(context)
   }
-  voiceClient.close()
   voiceState.activeGuildSlug = null
   voiceState.activeChannelSlug = null
   voiceState.attempt = 0
@@ -870,6 +871,9 @@ export const voiceState = $state({
       return
     }
 
+    // Before leaving: this can still send an update for the previous channel.
+    // Mute and deafen carry over: switching channels must not open the mic.
+    voiceClient.close()
     const previousContext = activeContext()
     if (
       previousContext &&
@@ -881,8 +885,6 @@ export const voiceState = $state({
     }
     clearRetryTimer()
     clearJoinTimeoutTimer()
-    // Mute and deafen carry over: switching channels must not open the mic.
-    voiceClient.close()
     voiceState.activeGuildSlug = normalizedGuild
     voiceState.activeChannelSlug = normalizedChannel
     voiceState.attempt = 0
