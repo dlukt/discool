@@ -1,5 +1,8 @@
-use serde::Deserialize;
-use std::path::Path;
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as DeError, SeqAccess, Visitor, value::SeqAccessDeserializer},
+};
+use std::{fmt, path::Path};
 
 use libp2p::{Multiaddr, PeerId, multiaddr::Protocol};
 
@@ -599,7 +602,10 @@ impl Default for AttachmentConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct VoiceConfig {
-    #[serde(default = "default_voice_stun_urls")]
+    #[serde(
+        default = "default_voice_stun_urls",
+        deserialize_with = "deserialize_string_list"
+    )]
     pub stun_urls: Vec<String>,
     #[serde(default)]
     pub turn: Option<VoiceTurnConfig>,
@@ -645,7 +651,7 @@ pub struct P2pConfig {
     pub listen_port: u16,
     #[serde(default = "default_p2p_identity_key_path")]
     pub identity_key_path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub bootstrap_peers: Vec<String>,
     #[serde(default = "default_p2p_discovery_retry_initial_secs")]
     pub discovery_retry_initial_secs: u64,
@@ -783,6 +789,38 @@ pub struct DatabaseConfig {
     pub url: String, // Required — no default. Validation catches missing.
     #[serde(default = "default_max_connections")]
     pub max_connections: u32,
+}
+
+/// Accepts a list or a comma-separated string. An environment variable is always a single string,
+/// so every list setting needs this to be configurable through the environment.
+fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct StringListVisitor;
+
+    impl<'de> Visitor<'de> for StringListVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list or a comma-separated string")
+        }
+
+        fn visit_str<E: DeError>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(ToString::to_string)
+                .collect())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(seq))
+        }
+    }
+
+    deserializer.deserialize_any(StringListVisitor)
 }
 
 fn default_max_connections() -> u32 {
