@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -711,7 +711,16 @@ async fn broadcast_voice_state_update(
     else {
         return Ok(());
     };
-    registry::broadcast_to_guild(guild_slug, ServerOp::VoiceStateUpdate, &payload);
+    // People in the call may be looking at another guild or a DM, and after a
+    // reconnect they are only subscribed to what is on their screen.
+    let mut targets: HashSet<String> = registry::guild_connection_targets(guild_slug)
+        .into_iter()
+        .map(|target| target.connection_id)
+        .collect();
+    targets.extend(voice_runtime.connections_for_channel(guild_slug, channel_slug));
+    for connection_id in targets {
+        registry::send_event(&connection_id, ServerOp::VoiceStateUpdate, &payload);
+    }
     Ok(())
 }
 
@@ -861,6 +870,8 @@ pub async fn disconnect_user_from_voice_channel(
         .disconnect_user_from_channel(guild_slug, channel_slug, target_user_id)
         .await;
     for connection_id in disconnected_connections {
+        // The reason keeps clients from treating this as a dropped connection
+        // and rejoining.
         registry::send_event(
             &connection_id,
             ServerOp::VoiceConnectionState,
@@ -868,6 +879,7 @@ pub async fn disconnect_user_from_voice_channel(
                 "guild_slug": guild_slug,
                 "channel_slug": channel_slug,
                 "state": "disconnected",
+                "reason": "kicked",
             }),
         );
     }

@@ -5672,6 +5672,62 @@ async fn websocket_voice_rejoin_rebroadcasts_leave_and_join_snapshots() {
 }
 
 #[tokio::test]
+async fn websocket_voice_participants_receive_snapshots_without_guild_subscription() {
+    use serde_json::json;
+
+    let port = pick_free_port();
+    let dir = new_temp_dir();
+    write_server_config(&dir.join("config.toml"), "127.0.0.1", port, None);
+    let mut server = spawn_server(&dir, |_| {});
+
+    let addr = format!("127.0.0.1:{port}");
+    wait_for_http_status(&mut server.child, &addr, "/readyz", 200).await;
+
+    let token = register_and_authenticate(&addr, "voice-away-owner", [209u8; 32]).await;
+    let guild_body = json!({ "name": "Voice Away Guild" }).to_string();
+    let guild_res = http_post_with_bearer(&addr, "/api/v1/guilds", &guild_body, &token).await;
+    assert_eq!(response_status(&guild_res), 201);
+    let guild_json: serde_json::Value = serde_json::from_str(response_body(&guild_res)).unwrap();
+    let guild_slug = guild_json["data"]["slug"].as_str().unwrap().to_string();
+
+    let voice_body = json!({ "name": "Away Room", "channel_type": "voice" }).to_string();
+    let voice_res = http_post_with_bearer(
+        &addr,
+        &format!("/api/v1/guilds/{guild_slug}/channels"),
+        &voice_body,
+        &token,
+    )
+    .await;
+    assert_eq!(response_status(&voice_res), 201);
+    let voice_json: serde_json::Value = serde_json::from_str(response_body(&voice_res)).unwrap();
+    let voice_slug = voice_json["data"]["slug"].as_str().unwrap().to_string();
+
+    let (mut stream, response) = websocket_connect(&addr, "/ws", Some(&token)).await;
+    assert_eq!(response_status(&response), 101);
+    let _ = websocket_read_json_with_op(&mut stream, "hello", 1_500).await;
+
+    // No c_subscribe: the client rejoined the call while showing a DM.
+    websocket_send_text_frame(
+        &mut stream,
+        &json!({
+            "op": "c_voice_join",
+            "d": {
+                "guild_slug": guild_slug.as_str(),
+                "channel_slug": voice_slug.as_str(),
+            }
+        })
+        .to_string(),
+    )
+    .await;
+
+    let snapshot = websocket_read_json_with_op(&mut stream, "voice_state_update", 1_500)
+        .await
+        .expect("participants should receive snapshots of their own call");
+    assert_eq!(snapshot["d"]["channel_slug"], json!(voice_slug.as_str()));
+    assert_eq!(snapshot["d"]["participant_count"], json!(1));
+}
+
+#[tokio::test]
 async fn moderation_voice_kick_disconnects_target_and_allows_rejoin() {
     use serde_json::json;
 
@@ -5852,6 +5908,7 @@ async fn moderation_voice_kick_disconnects_target_and_allows_rejoin() {
             .await
             .expect("target should receive disconnected state after voice kick");
     assert_eq!(disconnected["d"]["state"], json!("disconnected"));
+    assert_eq!(disconnected["d"]["reason"], json!("kicked"));
     assert_eq!(
         disconnected["d"]["channel_slug"],
         json!(voice_slug.as_str())

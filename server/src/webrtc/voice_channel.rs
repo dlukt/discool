@@ -306,6 +306,16 @@ impl VoiceRuntime {
         by_user.into_values().collect()
     }
 
+    pub fn connections_for_channel(&self, guild_slug: &str, channel_slug: &str) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter(|session| {
+                session.guild_slug == guild_slug && session.channel_slug == channel_slug
+            })
+            .filter_map(|session| connection_id_from_session_key(session.key()).map(str::to_string))
+            .collect()
+    }
+
     pub fn channels_for_connection(&self, connection_id: &str) -> Vec<VoiceChannelRef> {
         let prefix = format!("{connection_id}:");
         let mut channels = BTreeSet::new();
