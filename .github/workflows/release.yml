@@ -46,3 +46,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Keep intermediate layers, including the cargo-chef build, between releases.
+          cache-from: type=registry,ref=ghcr.io/dlukt/discool:buildcache
+          cache-to: type=registry,ref=ghcr.io/dlukt/discool:buildcache,mode=max,ignore-error=true
