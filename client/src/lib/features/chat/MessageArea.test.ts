@@ -47,29 +47,6 @@ const {
         | 'retrying'
         | 'failed'
     >(() => 'idle'),
-    activeChannelParticipants: vi.fn<
-      () => Array<{
-        userId: string
-        username: string
-        displayName: string | null
-        avatarColor: string | null
-        audioStreamId: string | null
-        isMuted: boolean
-        isDeafened: boolean
-        isSpeaking: boolean
-        volumePercent: number
-        volumeScalar: number
-      }>
-    >(() => []),
-    initializeParticipantVolumes: vi.fn(
-      async (_ownerUserId: string | null): Promise<void> => {},
-    ),
-    setParticipantVolume: vi.fn(),
-    isMuted: false,
-    isDeafened: false,
-    toggleMute: vi.fn(),
-    toggleDeafen: vi.fn(),
-    disconnect: vi.fn(),
   }
 
   const timelineByChannel: Record<
@@ -337,21 +314,6 @@ const moderationApi = vi.hoisted(() => ({
       updatedAt: '2026-03-02T00:00:00.000Z',
     }),
   ),
-  createVoiceKick: vi.fn(
-    async (
-      _guildSlug: string,
-      _input: { targetUserId: string; channelSlug: string; reason: string },
-    ) => ({
-      id: 'voice-kick-1',
-      guildSlug: 'lobby',
-      channelSlug: 'general',
-      actorUserId: 'user-1',
-      targetUserId: 'user-2',
-      reason: 'disruptive behavior',
-      createdAt: '2026-03-02T00:00:00.000Z',
-      updatedAt: '2026-03-02T00:00:00.000Z',
-    }),
-  ),
 }))
 
 vi.mock('$lib/ws/client', () => ({
@@ -394,7 +356,6 @@ vi.mock('$lib/feedback/toastStore.svelte', () => ({
 }))
 
 vi.mock('$lib/features/voice/voiceStore.svelte', () => ({
-  VOICE_CONNECTION_LOST_MESSAGE: 'Connection lost',
   voiceState,
 }))
 
@@ -520,15 +481,6 @@ describe('MessageArea', () => {
     voiceState.statusMessageForChannel.mockReturnValue(null)
     voiceState.statusForChannel.mockClear()
     voiceState.statusForChannel.mockReturnValue('idle')
-    voiceState.activeChannelParticipants.mockClear()
-    voiceState.activeChannelParticipants.mockReturnValue([])
-    voiceState.initializeParticipantVolumes.mockClear()
-    voiceState.setParticipantVolume.mockClear()
-    voiceState.isMuted = false
-    voiceState.isDeafened = false
-    voiceState.toggleMute.mockClear()
-    voiceState.toggleDeafen.mockClear()
-    voiceState.disconnect.mockClear()
     guildState.memberByUserId.mockClear()
     guildState.memberRoleDataForGuild.mockClear()
     guildState.loadMembers.mockClear()
@@ -537,7 +489,6 @@ describe('MessageArea', () => {
     muteStatusState.refresh.mockClear()
     moderationApi.createMessageDelete.mockClear()
     moderationApi.createMessageReport.mockClear()
-    moderationApi.createVoiceKick.mockClear()
   })
 
   it('sends on Enter and inserts newline on Shift+Enter', async () => {
@@ -1569,301 +1520,6 @@ describe('MessageArea', () => {
       'Voice connection failed. Check your network.',
     )
     expect(failedStatus).toHaveAttribute('aria-live', 'assertive')
-  })
-
-  it('renders connected VoiceBar controls and routes control actions', async () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    const { getByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(getByTestId('voice-bar')).toBeInTheDocument()
-    expect(getByTestId('voice-bar-quality-dot')).toHaveAttribute(
-      'data-quality',
-      'green',
-    )
-
-    await fireEvent.click(getByTestId('voice-bar-toggle-mute'))
-    await fireEvent.click(getByTestId('voice-bar-toggle-deafen'))
-    await fireEvent.click(getByTestId('voice-bar-disconnect'))
-
-    expect(voiceState.toggleMute).toHaveBeenCalledTimes(1)
-    expect(voiceState.toggleDeafen).toHaveBeenCalledTimes(1)
-    expect(voiceState.disconnect).toHaveBeenCalledTimes(1)
-  })
-
-  it('can suppress inline voice controls for shell-managed mobile controls', () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    const { queryByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-      showVoiceControls: false,
-    })
-
-    expect(queryByTestId('voice-bar')).not.toBeInTheDocument()
-    expect(queryByTestId('voice-panel')).not.toBeInTheDocument()
-  })
-
-  it('keeps VoiceBar visible with reconnecting and connection-lost states', async () => {
-    voiceState.statusForChannel.mockReturnValue('retrying')
-    voiceState.statusMessageForChannel.mockReturnValue('Reconnecting...')
-    const { getByTestId, rerender } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(getByTestId('voice-bar')).toBeInTheDocument()
-    expect(getByTestId('voice-bar-status')).toHaveTextContent('Reconnecting...')
-
-    voiceState.statusForChannel.mockReturnValue('failed')
-    voiceState.statusMessageForChannel.mockReturnValue('Connection lost')
-    await rerender({
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(getByTestId('voice-bar')).toBeInTheDocument()
-    expect(getByTestId('voice-bar-status')).toHaveTextContent('Connection lost')
-  })
-
-  it('keeps VoiceBar hidden for non-reconnect failed voice joins', () => {
-    voiceState.statusForChannel.mockReturnValue('failed')
-    voiceState.statusMessageForChannel.mockReturnValue(
-      'Voice connection failed. Check your network.',
-    )
-    const { getByTestId, queryByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(queryByTestId('voice-bar')).not.toBeInTheDocument()
-    expect(getByTestId('voice-connection-status')).toHaveTextContent(
-      'Voice connection failed. Check your network.',
-    )
-  })
-
-  it('updates VoiceBar channel label when active channel changes', async () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    const { getByTestId, rerender } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'voice-a',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(getByTestId('voice-bar-channel')).toHaveTextContent('#voice-a')
-
-    await rerender({
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'voice-b',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(getByTestId('voice-bar-channel')).toHaveTextContent('#voice-b')
-  })
-
-  it('toggles voice participant panel from VoiceBar expand control', async () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    voiceState.activeChannelParticipants.mockReturnValue([
-      {
-        userId: 'user-2',
-        username: 'bob',
-        displayName: 'Bob',
-        avatarColor: '#3366ff',
-        audioStreamId: 'stream-2',
-        isMuted: true,
-        isDeafened: false,
-        isSpeaking: true,
-        volumePercent: 100,
-        volumeScalar: 1,
-      },
-    ])
-    const { getByTestId, queryByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    expect(queryByTestId('voice-panel')).not.toBeInTheDocument()
-    await fireEvent.click(getByTestId('voice-bar-toggle-participants'))
-    expect(getByTestId('voice-panel')).toBeInTheDocument()
-    expect(getByTestId('voice-participant-user-2')).toBeInTheDocument()
-    await fireEvent.click(getByTestId('voice-bar-toggle-participants'))
-    expect(queryByTestId('voice-panel')).not.toBeInTheDocument()
-  })
-
-  it('wires moderator context and participant volume callbacks into VoicePanel', async () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    voiceState.activeChannelParticipants.mockReturnValue([
-      {
-        userId: 'user-2',
-        username: 'bob',
-        displayName: 'Bob',
-        avatarColor: '#3366ff',
-        audioStreamId: 'stream-2',
-        isMuted: false,
-        isDeafened: false,
-        isSpeaking: false,
-        volumePercent: 100,
-        volumeScalar: 1,
-      },
-    ])
-    guildState.memberRoleDataForGuild.mockReturnValue({
-      members: [
-        {
-          userId: 'user-1',
-          username: 'alice',
-          displayName: 'Alice',
-          avatarColor: '#3366ff',
-          presenceStatus: 'online',
-          highestRoleColor: '#3366ff',
-          roleIds: ['role-mod'],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [
-        {
-          id: 'role-mod',
-          permissionsBitflag: 1 << 7,
-          isDefault: false,
-        },
-      ],
-      assignableRoleIds: [],
-      canManageRoles: false,
-    })
-
-    const { getByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    await fireEvent.click(getByTestId('voice-bar-toggle-participants'))
-    await fireEvent.click(getByTestId('voice-participant-toggle-user-2'))
-    const kickButton = getByTestId('voice-participant-kick-user-2')
-    expect(kickButton).toBeInTheDocument()
-    await fireEvent.click(kickButton)
-    expect(getByTestId('voice-kick-dialog')).toBeInTheDocument()
-
-    const slider = getByTestId(
-      'voice-participant-volume-slider-user-2',
-    ) as HTMLInputElement
-    await fireEvent.input(slider, { target: { value: '145' } })
-    expect(voiceState.setParticipantVolume).toHaveBeenCalledWith('user-2', 145)
-  })
-
-  it('requires voice-kick reason and shows exact success toast copy', async () => {
-    voiceState.statusForChannel.mockReturnValue('connected')
-    voiceState.activeChannelParticipants.mockReturnValue([
-      {
-        userId: 'user-2',
-        username: 'bob',
-        displayName: 'Bob',
-        avatarColor: '#3366ff',
-        audioStreamId: 'stream-2',
-        isMuted: false,
-        isDeafened: false,
-        isSpeaking: false,
-        volumePercent: 100,
-        volumeScalar: 1,
-      },
-    ])
-    guildState.memberRoleDataForGuild.mockReturnValue({
-      members: [
-        {
-          userId: 'user-1',
-          username: 'alice',
-          displayName: 'Alice',
-          avatarColor: '#3366ff',
-          presenceStatus: 'online',
-          highestRoleColor: '#3366ff',
-          roleIds: ['role-mod'],
-          isOwner: false,
-          canAssignRoles: false,
-        },
-      ],
-      roles: [
-        {
-          id: 'role-mod',
-          permissionsBitflag: 1 << 7,
-          isDefault: false,
-        },
-      ],
-      assignableRoleIds: [],
-      canManageRoles: false,
-    })
-
-    const { getByTestId, getByText, queryByTestId } = render(MessageArea, {
-      mode: 'channel',
-      activeGuild: 'lobby',
-      activeChannel: 'general',
-      displayName: 'Alice',
-      isAdmin: false,
-      showRecoveryNudge: false,
-    })
-
-    await fireEvent.click(getByTestId('voice-bar-toggle-participants'))
-    await fireEvent.click(getByTestId('voice-participant-toggle-user-2'))
-    await fireEvent.click(getByTestId('voice-participant-kick-user-2'))
-
-    expect(getByTestId('voice-kick-dialog')).toBeInTheDocument()
-    await fireEvent.click(getByTestId('voice-kick-submit-button'))
-    expect(getByText('Reason is required.')).toBeInTheDocument()
-
-    await fireEvent.input(getByTestId('voice-kick-reason-input'), {
-      target: { value: 'disruptive behavior' },
-    })
-    await fireEvent.click(getByTestId('voice-kick-submit-button'))
-
-    await waitFor(() => {
-      expect(moderationApi.createVoiceKick).toHaveBeenCalledWith('lobby', {
-        targetUserId: 'user-2',
-        channelSlug: 'general',
-        reason: 'disruptive behavior',
-      })
-    })
-    expect(toastState.show).toHaveBeenCalledWith(
-      expect.objectContaining({
-        variant: 'success',
-        message: 'User kicked from voice',
-      }),
-    )
-    await waitFor(() => {
-      expect(queryByTestId('voice-kick-dialog')).not.toBeInTheDocument()
-    })
   })
 
   it('shows retry toast when send fails and retries via toast action', async () => {

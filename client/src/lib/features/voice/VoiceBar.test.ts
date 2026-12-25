@@ -5,8 +5,6 @@ import VoiceBar from './VoiceBar.svelte'
 describe('VoiceBar', () => {
   it('renders channel context and routes control actions', async () => {
     const onToggleParticipants = vi.fn()
-    const onToggleMute = vi.fn()
-    const onToggleDeafen = vi.fn()
     const onDisconnect = vi.fn()
     const { getByRole, getByTestId } = render(VoiceBar, {
       guildName: 'lobby',
@@ -16,8 +14,7 @@ describe('VoiceBar', () => {
       isDeafened: false,
       isParticipantsOpen: false,
       onToggleParticipants,
-      onToggleMute,
-      onToggleDeafen,
+      onToggleMute: vi.fn(),
       onDisconnect,
     })
 
@@ -31,15 +28,11 @@ describe('VoiceBar', () => {
     await fireEvent.click(
       getByRole('button', { name: 'Show voice participants' }),
     )
-    await fireEvent.click(getByRole('button', { name: 'Mute microphone' }))
-    await fireEvent.click(getByRole('button', { name: 'Deafen audio' }))
     await fireEvent.click(
       getByRole('button', { name: 'Disconnect from voice channel' }),
     )
 
     expect(onToggleParticipants).toHaveBeenCalledTimes(1)
-    expect(onToggleMute).toHaveBeenCalledTimes(1)
-    expect(onToggleDeafen).toHaveBeenCalledTimes(1)
     expect(onDisconnect).toHaveBeenCalledTimes(1)
   })
 
@@ -53,7 +46,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: false,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
 
@@ -72,7 +64,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: false,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
 
@@ -96,7 +87,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: false,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
 
@@ -119,7 +109,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: false,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
     expect(view.getByTestId('voice-bar-live')).toHaveTextContent(
@@ -135,7 +124,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: true,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
     expect(view.getByTestId('voice-bar-live')).toHaveTextContent(
@@ -151,7 +139,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: true,
       onToggleParticipants: vi.fn(),
       onToggleMute: vi.fn(),
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
     })
     expect(view.getByTestId('voice-bar-live')).toHaveTextContent(
@@ -172,7 +159,6 @@ describe('VoiceBar', () => {
       isParticipantsOpen: false,
       onToggleParticipants: vi.fn(),
       onToggleMute,
-      onToggleDeafen: vi.fn(),
       onDisconnect: vi.fn(),
       onOpenSheet,
     })
@@ -183,9 +169,6 @@ describe('VoiceBar', () => {
     expect(view.queryByTestId('voice-bar-quality-dot')).not.toBeInTheDocument()
     expect(
       view.queryByTestId('voice-bar-toggle-participants'),
-    ).not.toBeInTheDocument()
-    expect(
-      view.queryByTestId('voice-bar-toggle-deafen'),
     ).not.toBeInTheDocument()
     expect(view.queryByTestId('voice-bar-disconnect')).not.toBeInTheDocument()
 

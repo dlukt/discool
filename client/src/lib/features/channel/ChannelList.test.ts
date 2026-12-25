@@ -75,6 +75,9 @@ const {
   }
 
   const voiceState = {
+    activeGuildSlug: null as string | null,
+    activeChannelSlug: null as string | null,
+    activateVoiceChannel: vi.fn(),
     participantsForChannel: vi.fn((guildSlug: string, channelSlug: string) => {
       return (
         voiceParticipantsByChannel.get(`${guildSlug}:${channelSlug}`) ?? []
@@ -142,6 +145,9 @@ import ChannelList from './ChannelList.svelte'
 
 describe('ChannelList', () => {
   beforeEach(() => {
+    voiceState.activeGuildSlug = null
+    voiceState.activeChannelSlug = null
+    voiceState.activateVoiceChannel.mockClear()
     vi.clearAllMocks()
     clearVoiceParticipants()
     voiceState.participantsForChannel.mockClear()
@@ -439,6 +445,46 @@ describe('ChannelList', () => {
       'data-icon',
       'volume',
     )
+  })
+
+  it('joins a voice channel on click, not by having it open', async () => {
+    const { getByTestId } = render(ChannelList, {
+      activeGuild: 'lobby',
+      activeChannel: 'team-voice',
+    })
+    await fireEvent.click(getByTestId('channel-link-general'))
+    expect(voiceState.activateVoiceChannel).not.toHaveBeenCalled()
+
+    await fireEvent.click(getByTestId('channel-link-team-voice'))
+    expect(voiceState.activateVoiceChannel).toHaveBeenCalledTimes(1)
+    expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
+      'lobby',
+      'team-voice',
+    )
+  })
+
+  it('rejoins the call under the new slug when its channel is renamed', async () => {
+    voiceState.activeGuildSlug = 'lobby'
+    voiceState.activeChannelSlug = 'team-voice'
+    channelState.updateChannel.mockResolvedValue({ slug: 'war-room' })
+    const { getByRole, getByTestId, getByLabelText } = render(ChannelList, {
+      activeGuild: 'lobby',
+      activeChannel: 'general',
+    })
+
+    await fireEvent.contextMenu(getByTestId('channel-item-team-voice'))
+    await fireEvent.click(getByRole('menuitem', { name: 'Edit channel' }))
+    await fireEvent.input(getByLabelText('Channel name'), {
+      target: { value: 'War room' },
+    })
+    await fireEvent.submit(getByTestId('rename-channel-form'))
+
+    await waitFor(() => {
+      expect(voiceState.activateVoiceChannel).toHaveBeenCalledWith(
+        'lobby',
+        'war-room',
+      )
+    })
   })
 
   it('renders voice participant avatars, overflow chip, count, and occupancy aria text', () => {

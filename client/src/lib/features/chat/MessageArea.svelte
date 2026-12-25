@@ -20,19 +20,12 @@ import ProfileSettingsView from '$lib/features/identity/ProfileSettingsView.svel
 import {
   createMessageDelete,
   createMessageReport,
-  createVoiceKick,
   type MuteStatus,
   type ReportCategory,
 } from '$lib/features/moderation/moderationApi'
 import { muteStatusState } from '$lib/features/moderation/muteStatusStore.svelte'
 import ReportDialog from '$lib/features/moderation/ReportDialog.svelte'
-import type { VoiceParticipant } from '$lib/features/voice/types'
-import VoiceBar from '$lib/features/voice/VoiceBar.svelte'
-import VoicePanel from '$lib/features/voice/VoicePanel.svelte'
-import {
-  VOICE_CONNECTION_LOST_MESSAGE,
-  voiceState,
-} from '$lib/features/voice/voiceStore.svelte'
+import { voiceState } from '$lib/features/voice/voiceStore.svelte'
 import { toastState } from '$lib/feedback/toastStore.svelte'
 import {
   connectionStatusText,
@@ -57,7 +50,6 @@ type Props = {
   displayName: string
   isAdmin: boolean
   showRecoveryNudge: boolean
-  showVoiceControls?: boolean
   /** False while the shell shows another panel instead (mobile). */
   visible?: boolean
   onOpenSettings?: () => void | Promise<void>
@@ -110,7 +102,6 @@ let {
   displayName,
   isAdmin,
   showRecoveryNudge,
-  showVoiceControls = true,
   visible = true,
   onOpenSettings,
   onDismissRecoveryNudge,
@@ -135,20 +126,6 @@ let voiceConnectionState = $derived(
     ? voiceState.statusForChannel(activeGuild, activeChannel)
     : 'idle',
 )
-let participantsOpen = $state(false)
-let voiceControlsEnabled = $derived(showVoiceControls)
-let showVoiceBar = $derived(
-  voiceControlsEnabled &&
-    isChannelMode &&
-    (voiceConnectionState === 'connected' ||
-      voiceConnectionState === 'retrying' ||
-      (voiceConnectionState === 'failed' &&
-        voiceStatusMessage === VOICE_CONNECTION_LOST_MESSAGE)),
-)
-let activeVoiceParticipants = $derived(
-  isChannelMode ? voiceState.activeChannelParticipants() : [],
-)
-let showVoicePanel = $derived(showVoiceBar && participantsOpen)
 let composerInput = $state<HTMLTextAreaElement | null>(null)
 let composerValue = $state('')
 let composerSelection = $state({ start: 0, end: 0 })
@@ -192,10 +169,6 @@ let operationStatusResetTimer: ReturnType<typeof setTimeout> | null = null
 let muteStatusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let highlightResetTimer: ReturnType<typeof setTimeout> | null = null
 let highlightedMessageId = $state<string | null>(null)
-let voiceKickDialogParticipant = $state<VoiceParticipant | null>(null)
-let voiceKickReason = $state('')
-let voiceKickSubmitting = $state(false)
-let voiceKickError = $state<string | null>(null)
 
 let channelKey = $derived(
   mode === 'channel'
@@ -256,15 +229,6 @@ $effect.pre(() => {
     operationStatusText = null
     operationStatusTone = 'default'
   })
-})
-
-$effect(() => {
-  if (showVoiceBar) return
-  participantsOpen = false
-})
-
-$effect(() => {
-  void voiceState.initializeParticipantVolumes(currentSessionUserId)
 })
 
 let timelineMessages = $derived.by(() => {
@@ -416,15 +380,11 @@ let visibleRows = $derived.by(() => {
 })
 
 let currentSessionUser = $derived(identityState.session?.user ?? null)
-let currentSessionUserId = $derived(currentSessionUser?.id ?? null)
 let activeGuildRecord = $derived(
   isChannelMode ? guildState.bySlug(activeGuild) : null,
 )
 const attachFilesPermission = GUILD_PERMISSION_CATALOG.find(
   (permission) => permission.key === 'ATTACH_FILES',
-)
-const muteMembersPermission = GUILD_PERMISSION_CATALOG.find(
-  (permission) => permission.key === 'MUTE_MEMBERS',
 )
 const manageMessagesPermission = GUILD_PERMISSION_CATALOG.find(
   (permission) => permission.key === 'MANAGE_MESSAGES',
@@ -475,15 +435,6 @@ let canAttachFiles = $derived(
         hasGuildPermission(
           currentMemberPermissionsBitflag,
           attachFilesPermission,
-        ))),
-)
-let canModerateVoiceParticipants = $derived(
-  isChannelMode &&
-    (Boolean(activeGuildRecord?.isOwner) ||
-      (muteMembersPermission !== undefined &&
-        hasGuildPermission(
-          currentMemberPermissionsBitflag,
-          muteMembersPermission,
         ))),
 )
 let canModerateMessages = $derived(
@@ -1038,59 +989,6 @@ function closeMessageReportDialog(): void {
   reportError = null
 }
 
-function openVoiceKickDialog(participant: VoiceParticipant): void {
-  if (!isChannelMode || !canModerateVoiceParticipants || voiceKickSubmitting)
-    return
-  voiceKickDialogParticipant = participant
-  voiceKickReason = ''
-  voiceKickError = null
-}
-
-function closeVoiceKickDialog(): void {
-  if (voiceKickSubmitting) return
-  voiceKickDialogParticipant = null
-  voiceKickReason = ''
-  voiceKickError = null
-}
-
-async function submitVoiceKick(): Promise<void> {
-  if (!isChannelMode || !voiceKickDialogParticipant || voiceKickSubmitting)
-    return
-  const participant = voiceKickDialogParticipant
-  const trimmedReason = voiceKickReason.trim()
-  if (!trimmedReason) {
-    voiceKickError = 'Reason is required.'
-    return
-  }
-  if (trimmedReason.length > MAX_MODERATION_REASON_CHARS) {
-    voiceKickError = `Reason must be ${MAX_MODERATION_REASON_CHARS} characters or less.`
-    return
-  }
-
-  voiceKickSubmitting = true
-  voiceKickError = null
-  try {
-    await createVoiceKick(activeGuild, {
-      targetUserId: participant.userId,
-      channelSlug: activeChannel,
-      reason: trimmedReason,
-    })
-    const successMessage = 'User kicked from voice'
-    setOperationStatus(
-      successMessage,
-      'default',
-      OPERATION_STATUS_AUTO_CLEAR_MS,
-    )
-    toastState.show({ variant: 'success', message: successMessage })
-    voiceKickDialogParticipant = null
-    voiceKickReason = ''
-  } catch (error) {
-    voiceKickError = messageFromError(error, 'Failed to kick user from voice.')
-  } finally {
-    voiceKickSubmitting = false
-  }
-}
-
 async function confirmDeleteMessage(): Promise<void> {
   if (!pendingDeleteMessage || mode !== 'channel') return
   if (pendingDeleteRequiresReason) {
@@ -1598,10 +1496,6 @@ $effect(() => {
     pendingMessageReport = null
     reportError = null
     reportSubmitting = false
-    voiceKickDialogParticipant = null
-    voiceKickReason = ''
-    voiceKickError = null
-    voiceKickSubmitting = false
     attachmentContextKey = null
     resetTypingStartThrottle()
     clearSelectedAttachment()
@@ -1621,10 +1515,6 @@ $effect(() => {
     pendingMessageReport = null
     reportError = null
     reportSubmitting = false
-    voiceKickDialogParticipant = null
-    voiceKickReason = ''
-    voiceKickError = null
-    voiceKickSubmitting = false
     resetTypingStartThrottle()
     clearSelectedAttachment()
     attachmentError = null
@@ -1650,17 +1540,6 @@ $effect(() => {
     pendingMessageReport = null
     reportError = null
     reportSubmitting = false
-  }
-  if (
-    voiceKickDialogParticipant &&
-    !activeVoiceParticipants.some(
-      (participant) =>
-        participant.userId === voiceKickDialogParticipant?.userId,
-    )
-  ) {
-    voiceKickDialogParticipant = null
-    voiceKickReason = ''
-    voiceKickError = null
   }
   if (!composerEdit) return
   const exists = timelineMessages.some(
@@ -2087,45 +1966,6 @@ onMount(() => {
         {/if}
       </div>
 
-      {#if showVoicePanel}
-        <div class="mx-2 mb-2 max-h-[40%] shrink-0 overflow-y-auto">
-          <VoicePanel
-            channelName={channelName}
-            participants={activeVoiceParticipants}
-            canModerateVoiceParticipants={canModerateVoiceParticipants}
-            onParticipantVolumeChange={(participantUserId, volumePercent) => {
-              voiceState.setParticipantVolume(participantUserId, volumePercent)
-            }}
-            onKickFromVoice={(participantUserId) => {
-              const participant = activeVoiceParticipants.find(
-                (entry) => entry.userId === participantUserId,
-              )
-              if (!participant) return
-              openVoiceKickDialog(participant)
-            }}
-          />
-        </div>
-      {/if}
-
-      {#if showVoiceBar}
-        <div class="mx-2 mb-2 shrink-0">
-          <VoiceBar
-            guildName={activeGuildRecord?.name ?? activeGuild}
-            channelName={channelName}
-            connectionState={voiceConnectionState}
-            isMuted={voiceState.isMuted}
-            isDeafened={voiceState.isDeafened}
-            isParticipantsOpen={participantsOpen}
-            onToggleParticipants={() => {
-              participantsOpen = !participantsOpen
-            }}
-            onToggleMute={() => voiceState.toggleMute()}
-            onToggleDeafen={() => voiceState.toggleDeafen()}
-            onDisconnect={() => voiceState.disconnect()}
-          />
-        </div>
-      {/if}
-
       <div class="shrink-0 px-2 pb-2">
         <div class="flex h-5 items-center justify-between gap-4 px-2 text-xs">
           {#if isChannelMode && typingIndicatorText}
@@ -2321,55 +2161,6 @@ onMount(() => {
       </div>
     {/if}
   </section>
-{/if}
-
-{#if voiceKickDialogParticipant}
-  {const kickName = $derived(
-    voiceKickDialogParticipant.displayName ??
-      voiceKickDialogParticipant.username,
-  )}
-  <Modal
-    title={`Kick ${kickName}`}
-    label={`Kick ${kickName} from voice`}
-    description="Provide a reason before disconnecting this user from the voice channel."
-    testid="voice-kick-dialog"
-    onclose={closeVoiceKickDialog}
-  >
-    <label class="block space-y-1.5">
-      <span class="text-sm font-medium">Reason</span>
-      <textarea
-        class="field min-h-24"
-        bind:value={voiceKickReason}
-        data-testid="voice-kick-reason-input"
-        maxlength={MAX_MODERATION_REASON_CHARS}
-        placeholder="Required moderation reason"
-      ></textarea>
-    </label>
-    {#if voiceKickError}
-      <p class="mt-2 text-sm text-danger" data-testid="voice-kick-error">
-        {voiceKickError}
-      </p>
-    {/if}
-    {#snippet footer()}
-      <button
-        type="button"
-        class="btn btn-secondary"
-        onclick={closeVoiceKickDialog}
-        disabled={voiceKickSubmitting}
-      >
-        Cancel
-      </button>
-      <button
-        type="button"
-        class="btn btn-danger"
-        onclick={() => void submitVoiceKick()}
-        disabled={voiceKickSubmitting}
-        data-testid="voice-kick-submit-button"
-      >
-        {voiceKickSubmitting ? 'Kicking...' : 'Kick from voice'}
-      </button>
-    {/snippet}
-  </Modal>
 {/if}
 
 <ReportDialog
